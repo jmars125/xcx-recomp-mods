@@ -3,10 +3,10 @@
 The mod library for [XCX Recomp](https://github.com/jmars125/xcx-recomp). The mod managers read this repository's
 lists, so players install, update, turn on, turn off and remove mods with a click. `tools/build_index.py` writes both:
 
-- `index.json` (format 2): the Lua mods and the game-file mods that download as one zip. XCX Setup up to 0.1.21 and
+- `index.json` (format 2): the Lua mods and the game-file mods that download as one zip. XCX Setup up to 0.1.22 and
   the game's own library list (its F1 Mods tab) read this one.
 - `index-3.json` (format 3): every entry, also the mods that download only from their own page, come in parts or
-  as RAR. Newer XCX Setup releases read this one.
+  as RAR. XCX Setup releases after 0.1.22 read this one, and fall back to `index.json` where it is missing.
 
 So no manager is ever handed an entry it can't install.
 
@@ -14,7 +14,7 @@ Two kinds of mod are listed:
 
 - **Lua mods** (`mods/<id>/`), hosted here: scripts that run sandboxed inside the game.
 - **Game-file mods** (`links/<id>.ini`), hosted by their authors, for example on GameBanana: models, textures and
-  data files that replace the game's own. This repository holds only a link, the zip's SHA-256 and credits; the
+  data files that replace the game's own. This repository holds only a link or page, the file's SHA-256 and credits; the
   manager downloads the zip from the author's page and checks it before unpacking. No game files and no one else's
   files are stored here.
 
@@ -50,7 +50,7 @@ OS access. Native providers (compiled DLL/SO code) are not accepted here for now
 Game-file mods use the Switch release's layout: a zip with a `romfs/` folder (`romfs/chr/np/np009001.wimdo`), or
 `romfs/mod/` for mods made for the XCXDE mod loader. Files in `exefs/` are Switch code and are not used.
 
-Add `links/<id>.ini` (the file name is the id: a-z first, then a-z 0-9 . _ -):
+Add `links/<id>.ini` (the file name is the id: a-z first, then a-z 0-9 . _ -, at most 64, not ending in a dot):
 
 ```ini
 name=Potato Tatsu
@@ -69,10 +69,13 @@ When the author uploads a new zip, update `url`, `sha256`, `size` and `version`.
 it to be shared or linked, and credit them as on their page. Run `python tools/build_index.py` and open a pull
 request.
 
-The archive may be a zip or a RAR; for a RAR add `archive=rar`, which keeps the entry out of `index.json` (the
-game's own list and older managers read zips only). It need not have a `romfs/` folder: when the game folders (`bdat/`, `chr/`, ...)
-sit in a folder of their own, the manager finds them by the player's game files. Put the layout in `notes` when it
-is unusual.
+A zip listed by `url` must have that `romfs/` folder, since the game's own list and older managers unpack only
+it. The download may also be a RAR: add `archive=rar`, which keeps the entry out of `index.json`. A RAR, or a
+file the player downloads from its page (below), need not have a `romfs/` folder: when the game folders
+(`bdat/`, `chr/`, ...) sit in a folder of their own, the manager finds them by the player's game files. Put the
+layout in `notes` when it is unusual.
+
+Limits: `name` at most 95 bytes, `version` 31, `url` and `page` 399, `file` 200, and the whole file 16 KB.
 
 ### Mods that can only be downloaded from their page
 
@@ -90,7 +93,32 @@ size=Its size in bytes
 
 **Install** then tells the player to download that file from the page, opens the page on request, and asks for the
 downloaded file; it checks the file's size and SHA-256 before it unpacks anything. Download the file yourself to
-get both. These entries are only in `index-3.json`, as are mods in parts.
+get both. These entries are only in `index-3.json`.
+
+### Mods in parts
+
+A mod that comes as several files, such as a full version and optional pieces on Nexus Mods, is one entry with a
+part per file. The download lines move from the top of the file onto each part, under `part.<part id>.`; a part id
+is a-z first, then a-z 0-9 -, at most 32, and `<id>.<part id>` at most 64:
+
+```ini
+part.all.name=All tweaks
+part.all.description=Optional: what this file has
+part.all.page=https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=14
+part.all.file=all tweaks mod-10-1-0-1745514276.rar
+part.all.sha256=SHA-256 of that file, lowercase
+part.all.size=Its size in bytes
+part.all.includes=probe,treasure-sensor
+```
+
+A part of a `download=manual` entry has `page` and `file`, a part of any other entry `url`. `includes` names the
+other parts this one already contains, so the manager can warn when both are on; a part can't contain itself,
+directly or through others, and no two parts may have the same SHA-256. A part's mod id may not be the id of
+another entry. The manager installs each part the player picks as a mod of its own, `<id>.<part id>`, grouped under the
+entry, and matches the files the player picks to parts by SHA-256. For a `download=manual`
+part, `python tools/build_index.py --part ID FILE` prints its `file`, `sha256` and `size` lines from the
+downloaded file (check that `file` is the name as the site gives it, not a renamed copy). Entries in parts are only in
+`index-3.json`.
 
 ## License
 
