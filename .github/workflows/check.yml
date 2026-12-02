@@ -16,3 +16,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: python tools/build_index.py --check
+      - run: python tools/build_index_test.py -v
