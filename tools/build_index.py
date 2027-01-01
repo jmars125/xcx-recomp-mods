@@ -975,6 +975,23 @@ def waiting_on_shelves(mods):
     return out
 
 
+def deprecated_names(mods, was):
+    """(errors, warnings) for the mods that use a name that goes or is gone: an error for one that was, the text of an index-4.json,
+    doesn't have yet."""
+    got = listed_in(was)
+    errors, warnings = [], []
+    for m in mods:
+        for kind, name in uses(m):
+            notice = page.KNOWN.notice(kind, name)
+            if notice:
+                new = got is not None and m['id'] not in got[0] and m['id'] not in got[1]
+                if new and not notice[0]:
+                    errors.append(f'{where(m)}: {notice[1]}. A new mod can\'t use it')
+                else:
+                    warnings.append(f'{where(m)}: {notice[1]}')
+    return errors, warnings
+
+
 def for_every_manager(entry):
     """Whether an entry belongs in index.json too: one every manager installs, a Lua mod or a zip downloaded from its
     url."""
@@ -1001,7 +1018,7 @@ def main():
                     help='print the file=, sha256= and size= lines of a download=manual part from its '
                          'downloaded FILE, and stop')
     ap.add_argument('--was', type=Path, metavar='FILE', help='the index-4.json before a change, for what depends on it: a zip that changed without a '
-                         'new version, a listed mod that would wait')
+                         'new version, a listed mod that would wait, a new mod with a deprecated name')
     args = ap.parse_args()
     if args.part:
         pid, path = args.part[0], Path(args.part[1])
@@ -1029,7 +1046,10 @@ def main():
             errors += found
         else:   # a mod that isn't out yet may keep its version, or start to wait
             warnings += found
-    for w in warnings:
+    before = was or INDEX4
+    refused, warned = deprecated_names(mods, before.read_text(encoding='utf-8') if before.is_file() else '')
+    errors += refused
+    for w in warnings + warned:
         print(page.CONTROL.sub('?', f'warning: {w}'), file=sys.stderr)
     for e in errors:
         print(page.CONTROL.sub('?', e), file=sys.stderr)   # names and keys of a pull request end in the log of its check

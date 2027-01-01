@@ -97,6 +97,10 @@ of the game that no full release has yet. It is merged too, but **waits**: playe
 - **Name everything you use.** The check finds part of it, and can't see all that a script does. Without the name, players get a mod that
   doesn't work in their game. So try it in the newest full release too.
 
+Now and then a name is **deprecated**: it still works, and a later release won't have it. The check then warns about each mod that uses it, and says
+what to use instead. Once this library
+[knows the release](#after-a-release-of-xcx-recomp) that deprecates it, a new mod can't use it any more.
+
 ### A WebAssembly module
 
 A script, a box drawn on the field, or a page in the game's menu can be a `.wasm` file made from C or another language. The game makes a library of
@@ -435,7 +439,7 @@ record and its entry's both match, the part's counts.
 names the mods that players see from then on. Open a pull request with what it changed. Once that is merged, every open pull request that adds or
 changes a mod needs the newest `main`, and lists made with it: git may merge older lists without a conflict, but they are from before the release.
 The pull request with the release needs the same when a mod is merged before it. The same command brings in a name that is new on
-xcx-recomp's `master`. Don't edit the file by hand. In review, a pull request that adds a mod leaves it alone.
+xcx-recomp's `master`, or one that was deprecated. Don't edit the file by hand. In review, a pull request that adds a mod leaves it alone.
 
 `index-4.json` has the mods that wait as `"waiting"`, in the form of `"mods"`; the older lists don't have them. An entry of `"mods"` that needs
 something newer than 0.3.0, the first release that reads this list, has `"from"`: the first release with all it needs, also for the mods it depends

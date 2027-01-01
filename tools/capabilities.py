@@ -100,6 +100,30 @@ class Known:
         since = self.since('capability', name), self.since(kind, name)
         return ('capability', name) in self.names and (since[1] is None or since[0] is not None and number(since[0]) <= number(since[1]))
 
+    def notice(self, kind, name):
+        """(whether a new mod may still use it, what an author is told) of a name that goes or went; None for the others."""
+        e = self.names.get((kind, name), {})
+        d = e.get('deprecated', {})
+        if not d and 'removed' not in e:
+            return None
+        what = f'{KINDS[kind]} {name} '
+        gone = self.out(e.get('removed'))
+        end = e['removed'] or 'a coming release' if 'removed' in e else d['gone'] + ' at the earliest'
+        if gone:
+            what += f'is gone since XCX Recomp {end}'
+        elif d:
+            what += f'is deprecated from {"XCX Recomp " + d["in"] if d["in"] else "a coming release"} on and stops working in {end}'
+        else:
+            what += f'stops working in {end}'
+        if e.get('urgent'):
+            what += f' ({e["urgent"]})'
+        if d.get('use'):
+            what += f'; use {", ".join(d["use"])} instead'
+        if d.get('guide'):
+            what += f' ({d["guide"]} in xcx-recomp)'
+        # before that release is out, what replaces the name may be in none
+        return not (gone or self.out(d.get('in'))), what
+
 
 def load():
     try:

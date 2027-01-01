@@ -1609,6 +1609,68 @@ class Waiting(unittest.TestCase):
         self.assertEqual(given()['plain'], '4.0.0')   # the way to install counts
         self.assertNotIn('lua', given())              # but not for one of the older lists
 
+    OLD_THING = {'since': '1.0.0', 'deprecated': {'in': '5.0.0', 'gone': '6.0.0', 'use': ['mod-rules'], 'guide': 'docs/moving.md'}}
+
+    def test_deprecated_names(self):
+        self.know('4.0.0', old_thing=self.OLD_THING)
+        self.mod('asks', requires=['old-thing'])
+        said = ('mods/asks: the capability old-thing is deprecated from XCX Recomp 5.0.0 on and stops working in 6.0.0 at the earliest; '
+                'use mod-rules instead (docs/moving.md in xcx-recomp)')
+        code, _, err = self.run_main()   # the release with the notice isn't out, so what replaces it may not be either
+        self.assertEqual((code, err), (0, f'warning: {said}\n'))
+        self.know('5.0.0', old_thing=self.OLD_THING)
+        self.assertEqual(self.run_main()[::2], (0, f'warning: {said}\n'))   # listed already
+        self.mod('fresh', requires=['old-thing'])
+        said = said.replace('asks', 'fresh')
+        for _ in range(2):   # it isn't written, so it stays a new one
+            code, _, err = self.run_main()
+            self.assertEqual((code, err.count('\n')), (1, 2))
+            self.assertIn(f"\n{said}. A new mod can't use it\n", '\n' + err)
+        was = self.root / 'was.json'   # the check of a pull request: by the list before it, not by its own
+        was.write_bytes(b.INDEX4.read_bytes())
+        b.INDEX4.write_text(json.dumps({'format': 4, 'mods': [{'id': 'asks'}, {'id': 'fresh'}]}))
+        self.assertIn(f"{said}. A new mod can't use it", self.run_main('--was', str(was))[2])
+        was.write_text(json.dumps({'format': 4, 'mods': [{'id': 'asks'}], 'waiting': [{'id': 'fresh'}]}))
+        self.assertEqual(self.run_main('--was', str(was))[0], 0)   # merged before the notice
+        b.INDEX4.write_text('<<<<<<< a conflict')   # no telling which are new
+        self.assertEqual(self.run_main()[0], 0)
+
+    def test_removed_names(self):
+        self.know('5.0.0', old_thing=self.OLD_THING)
+        self.mod('asks', requires=['mod-rules'])
+        self.assertEqual(self.run_main()[0], 0)
+        self.mod('asks', requires=['old-thing'])
+        self.know('6.0.0', old_thing={**self.OLD_THING, 'removed': '6.0.0'})
+        code, _, err = self.run_main()
+        self.assertEqual((code, self.got()['index-4.json']), (0, ['asks']))   # it works in the releases before
+        self.assertIn('warning: mods/asks: the capability old-thing is gone since XCX Recomp 6.0.0; use mod-rules', err)
+        self.mod('fresh', requires=['old-thing'])
+        self.assertEqual(self.run_main()[0], 1)
+        self.know('5.9.0', old_thing={'since': '1.0.0', 'removed': '6.0.0', 'urgent': 'It damages saves.'})
+        self.assertIn('warning: mods/fresh: the capability old-thing stops working in 6.0.0 (It damages saves.)\n', self.run_main()[2])
+        self.know('6.0.0', old_thing={'since': '1.0.0', 'removed': '6.0.0', 'urgent': 'It damages saves.'})   # without a notice before
+        self.mod('late', requires=['old-thing'])
+        self.assertIn("is gone since XCX Recomp 6.0.0 (It damages saves.). A new mod can't use it", self.run_main()[2])
+
+    def test_what_is_only_on_master_is_in_no_release(self):
+        pending = {**self.OLD_THING, 'deprecated': {**self.OLD_THING['deprecated'], 'in': None}}
+        ends = {'without "removed"': ({}, '6.0.0 at the earliest'), 'null': ({'removed': None}, 'a coming release')}
+        for name, (more, end) in ends.items():
+            with self.subTest(name):
+                self.know('9.0.0', old_thing={**pending, **more})
+                self.mod('fresh', requires=['old-thing'])   # a new one may still use it
+                b.INDEX4.write_text('{"format": 4, "mods": []}')
+                code, _, err = self.run_main()
+                self.assertEqual((code, self.got()['index-4.json']), (0, ['fresh']))
+                self.assertIn(f'old-thing is deprecated from a coming release on and stops working in {end}; use', err)
+        b.INDEX4.write_text('{"format": 4, "mods": []}')
+        self.know(old_thing={**self.OLD_THING, 'removed': None})   # deprecated in a release, removed in none
+        self.assertEqual(self.run_main()[0], 1)
+        self.know(old_thing={'since': '1.0.0', 'removed': None, 'urgent': 'It damages saves.'})
+        self.assertIn('old-thing stops working in a coming release (It damages saves.)\n', self.run_main()[2])
+        self.know(old_thing={'since': '1.0.0'})
+        self.assertEqual(self.run_main()[2], '')
+
 
 class Copy(unittest.TestCase):
     """tools/capabilities.py: the copy of xcx-recomp's list."""
