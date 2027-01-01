@@ -43,7 +43,7 @@ with a mod that adds missions or items can lose them when the mod is removed.
 
 1. Fork this repository and add a folder `mods/<id>/`. The id is the folder's name: a-z first, then a-z 0-9 `.` `_` `-`, at
    most 64 characters (63 without a `mod.ini`), not ending in a dot.
-2. Put the mod in it, in one of these forms ([mod guides](https://github.com/jmars125/xcx-recomp/blob/master/docs/mods/README.md)):
+2. Put the mod in it, in one of these forms ([mod guides](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mods/README.md)):
 
    | Files | The mod |
    |---|---|
@@ -54,10 +54,10 @@ with a mod that adds missions or items can lose them when the mod is removed.
    | `mod.json` and `romfs/`, with or without a script | a mod with [patches of the game's files](#patches-of-the-games-files) |
 
    Without a `mod.ini`, `mod.json` needs a `version` of three numbers, like `"1.0.0"`. The formats are in xcx-recomp's docs:
-   [Lua mods](https://github.com/jmars125/xcx-recomp/blob/master/docs/lua-mods.md),
-   [settings](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-settings.md),
-   [rules](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-logic.md),
-   [flags and `requires`](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-state.md).
+   [Lua mods](https://github.com/jmars125/xcx-recomp/blob/stable/docs/lua-mods.md),
+   [settings](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-settings.md),
+   [rules](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-logic.md),
+   [flags and `requires`](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-state.md).
 
 3. Add `info.ini`, which only this list reads:
    ```ini
@@ -117,8 +117,8 @@ a newer version and doesn't download it. None is listed before a release that ru
 ### Words and a tutorial in the game
 
 A mod without a `mod.ini` may bring the words it shows in the game and a tutorial in the game's tip window. The formats are in xcx-recomp's docs:
-[texts](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-folders.md#texts),
-[tutorials](https://github.com/jmars125/xcx-recomp/blob/master/docs/tutorials.md#from-any-mod).
+[texts](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-folders.md#texts),
+[tutorials](https://github.com/jmars125/xcx-recomp/blob/stable/docs/tutorials.md#from-any-mod).
 
 - `text/en.json` and one file for each other language of the game's own screens (ja fr de it es ko zh-Hans zh-Hant). Each text has to be
   in English; the others are translations of those.
@@ -135,8 +135,8 @@ Some mods turn on something the game's own code can do, and bring its page, sett
 | Key | |
 |---|---|
 | `features` | one or more of: `battle-spoils`, `creator-facial-hair`, `creator-hairstyles`, `enemy-index-stages`, `feats`, `positioning`, `stack-size`, `target-lines`. Each `creator-` one also needs its own name in `"requires"` |
-| `build` | files the game makes from the player's own copy: `facial-hair`. It needs `"requires": ["mod-builds"]` ([docs](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-builds.md)) |
-| `positions` | `back` and `side`, the numbers of arts that are done from there ([docs](https://github.com/jmars125/xcx-recomp/blob/master/docs/squad-positioning.md)) |
+| `build` | files the game makes from the player's own copy: `facial-hair`. It needs `"requires": ["mod-builds"]` ([docs](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-builds.md)) |
+| `positions` | `back` and `side`, the numbers of arts that are done from there ([docs](https://github.com/jmars125/xcx-recomp/blob/stable/docs/squad-positioning.md)) |
 
 A name is taken here once the game's code has it. `art/` holds the artwork, `.png` or `.jpg`, with the limits of
 [other pictures](#the-mods-page) and names in lower case; no folder in it is named `romfs`.
@@ -151,14 +151,14 @@ none of the game's rows or texts copied out. `romfs/` holds only:
 
 | Files | |
 |---|---|
-| `romfs/bdat/<file>/<table>.json`, or `romfs/bdat/us/<file>/<table>.json` for one with the game's English texts (`jp`, `fr`, `ge`, `it`, `sp`, `kr`, `cn`, `tw`) | [a table of only some rows](https://github.com/jmars125/xcx-recomp/blob/master/docs/bdat-merge.md#tables-of-only-some-rows), with `"patch": true`: the rows the mod adds, and of those it changes only the cells it changes. A new row like one of the game's says `"$like"` and copies nothing |
-| `romfs/gimmick/<zone>/arrangement_enemypopdata/<name>.json` | [groups of enemies](https://github.com/jmars125/xcx-recomp/blob/master/docs/placement-files.md#records-as-json), each with the `"like"` of one of the game's |
-| `romfs/<path>.xpatch` | [a file patch](https://github.com/jmars125/xcx-recomp/blob/master/docs/file-patches.md), made by `tools/file_patch.py` of xcx-recomp; not of a table |
+| `romfs/bdat/<file>/<table>.json`, or `romfs/bdat/us/<file>/<table>.json` for one with the game's English texts (`jp`, `fr`, `ge`, `it`, `sp`, `kr`, `cn`, `tw`) | [a table of only some rows](https://github.com/jmars125/xcx-recomp/blob/stable/docs/bdat-merge.md#tables-of-only-some-rows), with `"patch": true`: the rows the mod adds, and of those it changes only the cells it changes. A new row like one of the game's says `"$like"` and copies nothing |
+| `romfs/gimmick/<zone>/arrangement_enemypopdata/<name>.json` | [groups of enemies](https://github.com/jmars125/xcx-recomp/blob/stable/docs/placement-files.md#records-as-json), each with the `"like"` of one of the game's |
+| `romfs/<path>.xpatch` | [a file patch](https://github.com/jmars125/xcx-recomp/blob/stable/docs/file-patches.md), made by `tools/file_patch.py` of xcx-recomp; not of a table |
 
 - Parts of a name are of A-Z a-z 0-9 `_` `.` `-`, with no dot at either end. Nothing is below `romfs/mod/`.
 - At most 64 KB a file and 256 KB together.
 - A new row leaves out its key: it has a `"$name"`, or a `"$key"` when nothing points at it. In a table of labels it gives its label and no `"$key"`
-  ([docs](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-ids.md#row-keys)). The game leaves out a mod that writes the key by hand.
+  ([docs](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-ids.md#row-keys)). The game leaves out a mod that writes the key by hand.
 - Name what the files use in `"requires"`: `row-like` for `"$like"`, `row-keys` for `"$key"`, `"$of"` and for `"$name"` in a table with keys, `row-remove` for `"$remove"`, `patch-names` for a name in a file patch.
 - `mod.json` and no `mod.ini`; a script is welcome. No zip: a mod whose files don't fit these goes the way below.
 
@@ -190,7 +190,7 @@ size=Size of the zip in bytes
   everything else, a script too**: what runs is what is here. So the zip may be the whole mod, as players install it by hand.
 - One `romfs/` folder, with at least one file. A plain zip of at most 1 GB: no RAR, no Zip64, no password, compressed with "deflate" or not at all, names with accents marked as UTF-8 (in 7-Zip the parameter `cu=on`).
 - An address that gives the file at once. A mod that can only be downloaded from its page, or in parts, can't be listed this way.
-- `mod.json` and no `mod.ini`. It may have [`"variants"`](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-settings.md#variants).
+- `mod.json` and no `mod.ini`. It may have [`"variants"`](https://github.com/jmars125/xcx-recomp/blob/stable/docs/mod-settings.md#variants).
 - With each new zip, change `url`, `sha256`, `size` **and the version**. If the file behind `url` changes, installs stop until the entry follows.
 
 **In review** `python tools/mod_zip.py <id>` (with the pull request checked out, after `git checkout origin/main -- tools`: its own tools are not reviewed yet) downloads the zip, compares it with `info.ini` and lists what is taken and what is left out. It
