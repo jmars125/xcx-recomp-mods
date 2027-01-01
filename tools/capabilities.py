@@ -14,6 +14,7 @@ the same lists each time.
   deprecated  {"in", "gone", "use", "guide"}: the release it is deprecated in, the earliest one without it, what to use instead
               and a page on how. This and removed, the release that took it out, are as on master: they are decided later. "in" and
               "removed" are null while that is on master and in no full release: the name still works in the newest one
+A mod that needs a name no full release has is held back (build_index.py, hold), until this copy says otherwise.
 """
 import argparse
 import http.client

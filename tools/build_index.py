@@ -51,6 +51,10 @@ installed.
 
 withdrawn/<id>.ini records a mod taken out of the library, so that those who have it can be told (README.md,
 "Withdrawing a mod"). The records are "withdrawn" in index-4.json; the older lists don't have them.
+
+A mod that needs something no full release of the game has is held back: its entry is in "waiting" of index-4.json instead of in
+"mods", and in no older list, until tools/capabilities.json says that a release has it (hold, and tools/capabilities.py).
+An entry of "mods" that needs something newer than the first release that reads index-4.json has "from", the release that has all it needs.
 """
 import argparse
 import datetime
@@ -61,6 +65,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
+import capabilities
 import mod_page as page
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,6 +73,7 @@ MODS = ROOT / 'mods'
 INDEX = ROOT / 'index.json'
 INDEX3 = ROOT / 'index-3.json'
 INDEX4 = ROOT / 'index-4.json'
+FIRST = '0.3.0'   # the first release that reads index-4.json
 INSTALL = 1   # the ways to install an entry of index-4.json; raised when one is added that its readers don't know
 INSTALL_ZIP = 3    # a hosted mod with "zip", its game files on the author's page: romfs/ and tools/mod_zip.py's BESIDE of it, nothing else
 INSTALL_PATCH = 4  # art/ or romfs/ among the files, or "features" in the mod.json: with neither a zip nor a mod.ini
@@ -127,6 +133,9 @@ CODE_FILES = OLD_FILES - {'README.md'} | {'mod.json'}
 MODULE = '_module'    # a key of an entry while it is built: the SHA-256 of its .wasm files, by what they are for
 PATCHES = '_patches'  # a key of an entry while it is built: what a review is told of its romfs/
 OLD = '_old'          # a key of an entry while it is built: its form in index.json and index-3.json, None when it has none
+USES = '_uses'        # a key of an entry while it is built: (kind, name) of what it needs of the game besides "needs"
+DEPENDS = '_depends'  # a key of an entry while it is built: the ids of its mod.json's "depends"
+WAITS = '_waits'      # a key of an entry while it is built: what it waits for, in words; none for one that players get
 
 
 def read_kv(path, keys, limit):
@@ -556,6 +565,8 @@ def check_package(folder):
         entry[PATCHES] = patches
     if modules:
         entry[MODULE] = {k: hashlib.sha256(files[j[k]]).hexdigest() for k in ('script', 'draw') if j.get(k) in modules}
+    entry[USES] = [('feature', f) for f in j.get('features', [])] + ([('build', j['build'])] if 'build' in j else [])
+    entry[DEPENDS] = [d if isinstance(d, str) else d['id'] for d in j.get('depends', [])]
     coop = {'coop': m['coop']} if m.get('coop') else {}   # mod.ini's, for a page the mod.json gives none
     return finish(entry, old, page.needs(j, script), page.page_of({**coop, **j}, descriptions(info)),
                   pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_ZIP if pin else INSTALL_PATCH if fourth else INSTALL_WASM if modules or spoken else INSTALL)
@@ -768,8 +779,59 @@ def build():
     for m in mods:
         if m['id'] not in old:
             m[OLD] = None
+    hold(mods)
     errors += read_withdrawals(mods)[1]
     return mods, errors
+
+
+def uses(m):
+    """[(kind, name)] of what an entry needs of the game, as in tools/capabilities.json. One of the older lists needs no way to
+    install: the releases that read those install it."""
+    way = [] if m.get(OLD) else [('install', f'install-{m.get("install", INSTALL)}')]
+    return [('capability', n) for n in m.get('needs', [])] + m.get(USES, []) + way
+
+
+def by_id(mods):
+    """{id: entry} for every id a mod or a part installs as."""
+    return {i: m for m in mods for i in [m['id']] + [f'{m["id"]}.{p["id"]}' for p in m.get('parts', [])]}
+
+
+def reached(m, entry_of):
+    """The entries m needs, directly or through others; m itself when it is in a circle."""
+    out, todo = {}, [m]
+    while todo:
+        one = todo.pop()
+        for i in one['requires'] + one.get(DEPENDS, []):
+            if i in entry_of and entry_of[i]['id'] not in out:
+                out[entry_of[i]['id']] = entry_of[i]
+                todo.append(entry_of[i])
+    return list(out.values())
+
+
+def hold(mods):
+    """Marks the entries that wait for a release (WAITS), and takes them out of the older lists: those that need something no full
+    release has, and those that need such a mod, since nobody could install that."""
+    for m in mods:
+        lacks = [f'{capabilities.KINDS[kind]} {name}' for kind, name in uses(m) if not page.KNOWN.released(kind, name)]
+        if lacks:
+            m[WAITS] = lacks
+    entry_of = by_id(mods)
+    more = True
+    while more:
+        more = False
+        for m in mods:
+            needed = sorted({i for i in m['requires'] + m.get(DEPENDS, []) if i in entry_of and WAITS in entry_of[i]})
+            if needed and WAITS not in m:
+                m[WAITS] = [f'the mod {i}, which waits too' for i in needed]
+                more = True
+    for m in mods:
+        if WAITS in m:
+            m[OLD] = None
+            continue
+        since = [page.KNOWN.since(*use) for one in [m, *reached(m, entry_of)] for use in uses(one)]
+        newest = max(since, key=capabilities.number, default=FIRST)
+        if capabilities.number(newest) > capabilities.number(FIRST):
+            m['from'] = newest   # only in index-4.json: a game older than that can say which release has all of it
 
 
 def check_withdrawal(path, listed, taken):
@@ -857,15 +919,60 @@ def read_withdrawals(mods):
     return sorted(records, key=lambda r: (r['id'], r.get('part', ''))), errors
 
 
+def listed_in(was):
+    """({id: entry} that players get, {id: entry} that waits) of was, the text of an index-4.json; None when it can't be read."""
+    try:
+        data = json.loads(was)
+        return tuple({m['id']: m for m in some} for some in (data['mods'], data.get('waiting', [])))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None   # to be written anew
+
+
+def where(m):
+    return f'mods/{m["id"]}' if 'path' in m else f'links/{m["id"]}.ini'
+
+
 def unseen_zips(mods, was):
     """Errors for the mods whose zip is another than in was, the text of an index-4.json, at the same version."""
-    try:
-        old = {m['id']: m for m in json.loads(was)['mods']}
-    except (ValueError, KeyError, TypeError):
-        return []   # to be written anew
+    got = listed_in(was)
+    old = got[0] if got else {}   # nobody has one that waits
     return [f'mods/{m["id"]}: the zip changed but the version didn\'t: players get an update by its version' for m in mods
             if 'path' in m and m['id'] in old and old[m['id']].get('version') == m['version']
             and (old[m['id']].get('zip') or m.get('zip')) and old[m['id']].get('zip') != m.get('zip')]
+
+
+def taken_away(mods, was):
+    """Errors for the mods that players get by was, the text of an index-4.json, and that would wait now. A list has one version of
+    a mod, so an update that waits would leave them without any."""
+    got = listed_in(was)
+    entry_of = by_id(mods)
+    out = []
+    for m in mods if got else []:
+        if WAITS in m and m['id'] in got[0]:
+            version = got[0][m['id']].get('version')
+            new = sorted({o['id'] for o in reached(m, entry_of) if WAITS in o} - set(got[0]) - set(got[1]))
+            if new and version == m['version']:   # it named one from elsewhere, which is added now
+                out.append(f'{", ".join(new)}: waits for a release, and {m["id"]}, which is listed, needs it and would have to wait too: players would '
+                           f'lose version {version} of that. Add {", ".join(new)} once a release has what it needs')
+            else:
+                out.append(f'{where(m)}: waits for a release with {", ".join(m[WAITS])}, and players would lose version {version}, which they can '
+                           'install now: keep that one here until a release has what the new one needs')
+    return out
+
+
+def waiting_on_shelves(mods):
+    """Warnings for the listed mods with a collection that names one that waits. The game turns on the others, and has only the id of
+    that one to show."""
+    entry_of = by_id(mods)
+    out = []
+    for m in mods:
+        for f in sorted((MODS / m['id']).glob('collections/*.json')) if 'path' in m and WAITS not in m else []:
+            for r in json.loads(f.read_bytes())['mods']:
+                r = r if isinstance(r, str) else r['id']
+                if WAITS in entry_of.get(r, {}):
+                    out.append(f'{where(m)}: collections/{f.name} names {r}, which waits for a release. Until then players see its id there, as not '
+                               'installed and not in the library')
+    return out
 
 
 def for_every_manager(entry):
@@ -880,9 +987,11 @@ def lists(mods):
     withdrawn = {'withdrawn': records} if records else {}
     dump = lambda data: json.dumps(data, indent=1, ensure_ascii=False) + '\n'
     old = [m[OLD] for m in mods if m[OLD]]
+    entries = lambda waits: [{k: v for k, v in m.items() if not k.startswith('_')} for m in mods if (WAITS in m) == waits]
+    waiting = {'waiting': entries(True)} if any(WAITS in m for m in mods) else {}
     return {INDEX: dump({'format': 2, 'mods': [m for m in old if for_every_manager(m)]}),
             INDEX3: dump({'format': 3, 'mods': old}),
-            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k not in (OLD, MODULE, PATCHES)} for m in mods], **withdrawn})}
+            INDEX4: dump({'format': 4, 'mods': entries(False), **waiting, **withdrawn})}
 
 
 def main():
@@ -891,7 +1000,8 @@ def main():
     ap.add_argument('--part', nargs=2, metavar=('PART', 'FILE'),
                     help='print the file=, sha256= and size= lines of a download=manual part from its '
                          'downloaded FILE, and stop')
-    ap.add_argument('--was', type=Path, metavar='FILE', help='the index-4.json before a change, for the mods whose zip changed without a new version')
+    ap.add_argument('--was', type=Path, metavar='FILE', help='the index-4.json before a change, for what depends on it: a zip that changed without a '
+                         'new version, a listed mod that would wait')
     args = ap.parse_args()
     if args.part:
         pid, path = args.part[0], Path(args.part[1])
@@ -910,13 +1020,17 @@ def main():
         print(f'part.{pid}.file={path.name}\npart.{pid}.sha256={h.hexdigest()}\npart.{pid}.size={size}')
         return 0
     mods, errors = build()
+    warnings = waiting_on_shelves(mods)
     was = args.was or (None if args.check else INDEX4)
     if was and was.is_file():
-        same = unseen_zips(mods, was.read_text(encoding='utf-8'))
+        text = was.read_text(encoding='utf-8')
+        found = unseen_zips(mods, text) + taken_away(mods, text)
         if args.was:
-            errors += same
-        elif same:   # a mod that isn't out yet may keep its version
-            print('\n'.join(same), file=sys.stderr)
+            errors += found
+        else:   # a mod that isn't out yet may keep its version, or start to wait
+            warnings += found
+    for w in warnings:
+        print(page.CONTROL.sub('?', f'warning: {w}'), file=sys.stderr)
     for e in errors:
         print(page.CONTROL.sub('?', e), file=sys.stderr)   # names and keys of a pull request end in the log of its check
     if errors:
@@ -924,9 +1038,12 @@ def main():
     for m in mods:
         if PATCHES in m:
             print(f'mods/{m["id"]}: {m[PATCHES]}')
-    newer = [m['id'] for m in mods if not m[OLD]]
+    newer = [m['id'] for m in mods if not m[OLD] and WAITS not in m]
     if newer:
         print(f'only in index-4.json, as they need a game that reads it: {", ".join(newer)}')
+    for m in mods:
+        if WAITS in m:
+            print(f'{where(m)}: not shown to players yet. It waits for a release with {", ".join(m[WAITS])}')
     out = lists(mods)
     if args.check:
         stale = [p.name for p, text in out.items() if not p.is_file() or p.read_text(encoding='utf-8') != text]
