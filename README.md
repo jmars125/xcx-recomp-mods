@@ -302,7 +302,7 @@ More optional lines:
 | `description.de=` and the like | the description in another language, 160 bytes |
 | `point.1=` to `point.6=` | the Overview of the mod's page in the catalog: one fact a line, 160 bytes each. Write it in your own words; the author's text needs their OK |
 | `point.1.zh-Hans=` and the like | the same line in another language: all of them, or none |
-| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: answer-chest-bonus, ask-chest-bonus, chest-events, creator-facial-hair, creator-hairstyles, flag-answers, game-events, mod-builds, mod-rules, mod-tutorials, patch-names, row-keys, row-like, row-remove, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json`. Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
+| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`, separated by commas: the names of the kind `capability` in `tools/capabilities.json`. The mod is then only in `index-4.json`. Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
 | `saves_need=none` | saves keep working without the mod: its card says **Save safe**. Only when that is known, not guessed |
 | `coop=never` | the mod isn't for co-op: its page in the catalog says so, and the game keeps it out of co-op rooms |
 | `gamefiles=no` | the zip has no `romfs/`: a `mod.json` and the files of its page, nothing else. Such a mod can't bring a script |
@@ -407,6 +407,12 @@ Then run `python tools/build_index.py`. A record has at most 4 KB, and the libra
 record, with one reason and date for all its versions. The check can't know what was listed before, so in review,
 compare the record's id, part and versions with the list's history: a typo matches no installed mod. Where a part's own
 record and its entry's both match, the part's counts.
+
+## After a release of XCX Recomp
+
+`python tools/capabilities.py` updates `tools/capabilities.json` from xcx-recomp's own list and its newest full release, then writes the lists.
+Open a pull request with what it changed. The same command brings in a name that is new on
+xcx-recomp's `master`. Don't edit the file by hand. In review, a pull request that adds a mod leaves it alone.
 
 ## License
 

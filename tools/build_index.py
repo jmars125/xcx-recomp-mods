@@ -88,7 +88,7 @@ SRC_PATH = re.compile(r'src/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z
 COMMIT = re.compile(r'https://(?:github\.com/[\w.-]+/[\w.-]+/(?:tree|blob|commit)|gitlab\.com/[\w.-]+(?:/[\w.-]+)+/-/(?:tree|blob|commit)|'
                     r'codeberg\.org/[\w.-]+/[\w.-]+/src/commit)/[0-9a-f]{40}(?:/[\w./-]*)?\Z', re.ASCII)
 SECTIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11)   # of a module, in their order; each at most once
-# What the game has for a module, as with page.CAPABILITIES: a name is here once xcx-recomp's master has it (runtime/wasm_calls.inc)
+# What the game has for a module, not in tools/capabilities.json: a name is here once xcx-recomp's master has it (runtime/wasm_calls.inc)
 CALLS = set('''log has limit event_get flag value setting action_flag action_give action_toast action_tutorial now target box panel quad text bar
                state show store_get store_set share shared rect line circle clip piece text_fit para text_width crumb hint note screen_close'''.split())
 PAGE_CALLS = {'screen_open', 'screen_input', 'screen_draw'}

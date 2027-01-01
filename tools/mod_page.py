@@ -6,6 +6,8 @@ import json
 import re
 import struct
 
+import capabilities
+
 ID = re.compile(r'[a-z](?:[a-z0-9._-]{0,62}[a-z0-9_-])?\Z')   # no dot at the end: Windows drops it from names
 LANGS = ('ja', 'fr', 'de', 'it', 'es', 'ko', 'nl', 'pt', 'zh-Hans', 'zh-Hant')   # of the game's menus, besides English
 CATEGORIES = ('battle', 'exploration', 'story', 'characters', 'gear', 'visuals', 'audio', 'interface', 'quality-of-life',
@@ -15,18 +17,16 @@ VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\Z')
 RANGE = re.compile(r'[0-9xX*., <>=^]{1,31}\Z')
 HTTPS = re.compile(r'https://[!#-;=?-~]+\Z')   # plain characters only: a review shows it in a terminal
 
-# Capabilities of the game a mod can need (mod.json "requires"; docs/mod-state.md in xcx-recomp). A name the game
-# doesn't have would keep the mod from everyone, so a name must be here: add it once xcx-recomp's
-# master has it.
-CAPABILITIES = ('answer-chest-bonus', 'ask-chest-bonus', 'chest-events', 'creator-facial-hair', 'creator-hairstyles',
-                'flag-answers', 'game-events', 'mod-builds', 'mod-rules',
-                'mod-screens', 'mod-tutorials', 'patch-names', 'row-keys', 'row-like', 'row-remove', 'setting-flags',
-                'setting-variants', 'settings-pages', 'wasm-draw', 'wasm-mods')
-# Features of the game's own code that a mod turns on by naming them ("features"), and the files the game makes for a mod
-# ("build"). As above: a name is here once xcx-recomp's master has it.
-FEATURES = ('battle-spoils', 'creator-facial-hair', 'creator-hairstyles', 'enemy-index-stages', 'feats', 'positioning',
-            'stack-size', 'target-lines')
-BUILDS = ('facial-hair',)
+
+def use(known):
+    """Takes the names a mod can ask of the game from a copy of xcx-recomp's list (tools/capabilities.py): its capabilities (mod.json
+    "requires"; docs/mod-state.md in xcx-recomp), the features of its own code that a mod turns on by naming them ("features"), and
+    the files it makes for a mod ("build"). A name the game doesn't have would keep the mod from everyone, so others are refused."""
+    global KNOWN, CAPABILITIES, FEATURES, BUILDS
+    KNOWN, CAPABILITIES, FEATURES, BUILDS = known, *map(known.of, ('capability', 'feature', 'build'))
+
+
+use(capabilities.load())
 
 MOD_JSON_LIMIT = 65536      # what the game reads of a mod.json that names a script; plenty for the others
 TEXT_LIMIT = 65536          # a README or changelog, a collection
@@ -370,7 +370,7 @@ def check_settings(page):
         fail('settings with "text" or "sections" needs "version": 2')
 
 
-# As with CAPABILITIES, a part is here once xcx-recomp's master has it: a game that doesn't know one leaves out all rules.
+# A part is here once xcx-recomp's master has it: a game that doesn't know one leaves out all rules.
 LOGIC = {'rules': 64, 'values': 32, 'texts': 16, 'tables': 8, 'answers': 1, 'feats': 8}
 RULE_LINES = 8   # conditions or actions in one list
 QUESTIONS = ('chest-bonus',)   # that rules can answer; each has the capabilities answer-<question> and ask-<question>
@@ -461,12 +461,14 @@ def check_named(m, asked):
         if len(set(m['features'])) != len(m['features']):
             fail('mod.json: "features" names one twice')
         for f in m['features']:
-            if f in CAPABILITIES and f not in asked:   # not every version of the game has it
+            if KNOWN.comes_with('feature', f) and f not in asked:   # not every version of the game has it
                 fail(f'mod.json: the feature {f} needs "requires": ["{f}"], so that a game without it leaves the mod out')
     if 'build' in m:
         one_of(m['build'], 'mod.json: "build"', BUILDS)
         if 'mod-builds' not in asked:
             fail('mod.json: "build" needs "requires": ["mod-builds"], so that a game that can\'t make the files leaves the mod out')
+        if KNOWN.comes_with('build', m['build']) and m['build'] not in asked:
+            fail(f'mod.json: the build {m["build"]} needs "requires": ["{m["build"]}"], so that a game without it leaves the mod out')
     if 'positions' in m:
         arts = [a for k, v in keys(m['positions'], 'mod.json: "positions"', ('back', 'side')).items() for a in listed(v, f'mod.json: "positions.{k}"', 2047)]
         if not arts or any(type(a) is not int or not 0 < a < 2048 for a in arts) or len(set(arts)) != len(arts):
