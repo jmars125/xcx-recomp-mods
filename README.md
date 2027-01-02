@@ -30,7 +30,7 @@ The older lists hold what the versions that read them can run:
   mod without them. Each mod it `requires` must be in them too.
 - A linked mod is in them unless it has a `needs=` or `gamefiles=no` line.
 - Every other mod is only in `index-4.json`, so **no released version can install it yet**: one with `api=2`, without a
-  script, with a `.wasm`, `text/`, `tutorial/`, `art/`, `romfs/` or game files, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
+  script, with a `.wasm`, `text/`, `tutorial/`, `art/`, `romfs/` or game files, or with settings or rules in its `mod.json`. `python tools/build_index.py --entries` names these.
 
 ## Playing with mods
 
@@ -63,15 +63,18 @@ with a mod that adds missions or items can lose them when the mod is removed.
    ```ini
    description=One sentence on what the mod does.
    author=Your name
+   owner=your-github-account
    license=MIT
    homepage=https://example.com/optional
    description.de=Optional: the sentence in another language (ja fr de it es ko nl pt zh-Hans zh-Hant).
    ```
    At most 399 bytes for `description`, 160 for each translation, 63 for `author`, 199 for the others.
-4. Try the mod in the game, then run `python tools/build_index.py`. It checks the files, limits and texts, and rewrites the
-   lists. It doesn't run the script, or read every rule as the game does.
-5. Open a pull request. CI runs the same check. If the lists conflict with another pull request's, merge `main` and run the
-   script again instead of editing them.
+   `owner` is explained [below](#who-may-change-a-mod).
+4. Try the mod in the game. If you have Python 3.12 or newer, run `python tools/build_index.py --entries`: it checks the files, limits
+   and texts. It doesn't run the script, or read every rule as the game does.
+   Save texts with LF line endings, as GitHub's own editor does.
+5. Open a pull request with the mod's folder alone. CI runs the same check, and asks for `owner=`. **Leave `index.json`, `index-3.json` and `index-4.json` out**: a
+   maintainer adds them [just before the merge](#merging-a-pull-request), as a commit on your branch.
 
 Raise the version for every change, so players see the update. Scripts run sandboxed: no file, network or OS access.
 Native code (DLL or SO) is not accepted here.
@@ -96,6 +99,7 @@ A script in Lua can be read in a review, and a `.wasm` can't. So a mod with one 
 ```ini
 description=Counts what you defeat, and says so at every tenth.
 author=Your name
+owner=your-github-account
 license=MIT
 build=clang 23.1.4: clang --target=wasm32 -O2 -nostdlib -ffreestanding -I <xcx-recomp>/tools/wasm_mod -Wl,--no-entry,--strip-all,-z,stack-size=8192,--max-memory=131072 src/main.c -o main.wasm
 ```
@@ -162,7 +166,7 @@ none of the game's rows or texts copied out. `romfs/` holds only:
 - Name what the files use in `"requires"`: `row-like` for `"$like"`, `row-keys` for `"$key"`, `"$of"` and for `"$name"` in a table with keys, `row-remove` for `"$remove"`, `patch-names` for a name in a file patch.
 - `mod.json` and no `mod.ini`; a script is welcome. No zip: a mod whose files don't fit these goes the way below.
 
-**In review** a person looks for text and numbers of the game's, since a check can't tell them from yours. `python tools/build_index.py --check`
+**In review** a person looks for text and numbers of the game's, since a check can't tell them from yours. `python tools/build_index.py --entries`
 prints a count for it: files, rows, columns, texts, and how many rows may change one of the game's. A file patch is checked against the
 reviewer's own copy of the game with `tools/file_patch.py check`.
 
@@ -277,6 +281,7 @@ name=Potato Tatsu
 version=1
 description=One sentence on what the mod does.
 author=The author's name, as on their page
+owner=your-github-account
 license=Optional
 homepage=https://gamebanana.com/mods/651545
 url=https://gamebanana.com/dl/1619737
@@ -286,8 +291,8 @@ notes=Optional: what players should know, such as "restart after turning it on"
 ```
 
 When the author uploads a new zip, update `url`, `sha256`, `size` and `version`. List a mod only if its author allows
-it to be shared or linked, and credit them as on their page. Run `python tools/build_index.py` and open a pull
-request.
+it to be shared or linked, and credit them as on their page. Open a pull request with this file and its pictures alone, without the
+three lists, as [above](#adding-a-hosted-mod).
 
 A zip listed by `url` must have that `romfs/` folder (or `gamefiles=no`, below), since the game unpacks only it. The
 download may also be a RAR: add `archive=rar`, which keeps the entry out of `index.json`. A RAR, or a file the player
@@ -357,6 +362,42 @@ part, `python tools/build_index.py --part ID FILE` prints its `file`, `sha256` a
 downloaded file (check that `file` is the name as the site gives it, not a renamed copy). Entries in parts are not in
 `index.json`.
 
+## Who may change a mod
+
+`owner=` in `info.ini` or `links/<id>.ini` names the GitHub accounts that may change or withdraw the mod, up to 8, separated by commas and
+without `@`. A new mod needs it. For a linked mod that is whoever keeps the entry up to date; `author=` stays its author's name.
+
+The check of a pull request compares its account with the `owner=` that `main` has, not with the pull request's own. Anyone may send a fix
+for a mod that isn't theirs: the check then leaves it to a maintainer, who asks the owner. An owner may hand the mod on by changing the line. If you rename your account, send the new name: somebody else can
+take the old one.
+
+## Merging a pull request
+
+Players download the lists and the mods' files from `main`, so a merge is a release, and both have to get there in the same one. Merged without its
+lists, an updated mod can't be installed until they follow. For a maintainer:
+
+1. Read what the check says. It runs `main`'s tools on the pull request's files, and runs nothing of the pull request. A red **for a maintainer
+   to decide** isn't an error of the author's. Its warnings say what to look at:
+   - somebody changes a mod who isn't its owner, or `main` has no `owner=` for it yet
+   - a new mod names another owner than its sender, or has an id that could be that of another mod's part
+   - a mod leaves without a record, or a record is undone or names a mod that isn't listed
+   - a file is none of a mod's
+   - the check itself is changed (`tools/`, `.github/`, `.gitattributes`). Read that as code, and trust no green mark: it can add its own.
+     Lists that aren't what `main`'s tools make are named too.
+
+   The job **tools** of an author's first pull request may wait for **Approve and run**. Look at what the pull request changes in `tools/` and `.github/`
+   before you click it: for a mod, nothing.
+2. Review the mod, and copy the full number of the commit you reviewed.
+3. In an up-to-date checkout of `main`, run `python tools/pull_request.py lists <number> <commit>`, and again with `--push`. When there was something to
+   decide, and you have, add `--decided`. It adds one commit to the pull request, with `main` and the lists, or puts that on a branch of this repository when the fork takes
+   no push. It needs [`gh`](https://cli.github.com), and prints the command for the merge.
+4. Merge when the check is called **lists ready**. If something else was merged in the meantime, do step 3 again, with the number of the commit it made. For a
+   branch of this repository that is still the author's commit.
+
+Use a merge commit, not a squash or a rebase. The command leaves a pull request that changes the check alone. Its author merges `main` into it, runs its own
+`python tools/build_index.py` and commits the lists. If its tools write other lists and its author has no role here, it is never called **lists ready**: somebody who
+has one reviews it, and opens a pull request of their own with its commits. The mods that need the change come in a later one, since `main`'s tools can't check them yet.
+
 ## Withdrawing a mod
 
 A mod that has to leave the library gets a record in `withdrawn/`, so that it can be told apart from a mod that was
@@ -403,7 +444,7 @@ note.de=Optional: the note in another language, with the codes of description.<l
   then move to it; a mod that is only removed stays as it is on a PC that has it.
 - **Undoing it:** delete the record, and restore the entry, in a pull request.
 
-Then run `python tools/build_index.py`. A record has at most 4 KB, and the library at most 256 records; each id has one
+The lists are added [just before the merge](#merging-a-pull-request). A record has at most 4 KB, and the library at most 256 records; each id has one
 record, with one reason and date for all its versions. The check can't know what was listed before, so in review,
 compare the record's id, part and versions with the list's history: a typo matches no installed mod. Where a part's own
 record and its entry's both match, the part's counts.

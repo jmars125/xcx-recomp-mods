@@ -1,0 +1,75 @@
+# Checks a pull request's mods with main's tools. GitHub takes this file from main too, so a pull request can't change its own
+# check (pull_request_target), and runs it without waiting for an approval.
+#
+# The pull request is hostile input. No step checks it out, runs or imports anything of it: its commit is only fetched, and
+# tools/pull_request.py reads the files among git's objects. No step takes a text of it from an expression. The token can read this
+# public repository and nothing else. Keep all of that when you change this file (tools/pull_request_test.py looks for some of it).
+#
+# A pull request that changes the tools is tested with its own in check.yml, where GitHub gives it nothing to steal.
+#
+# GitHub blocks pull_request_target in public repositories unless a policy allows it (Settings > Actions > Policies): without the one for
+# this file, each run ends as a "startup failure", which the pull request itself doesn't show.
+name: Pull request
+
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      lists: ${{ steps.check.outputs.lists }}
+      decide: ${{ steps.check.outputs.decide }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main   # as it is now, also when a run is repeated
+          fetch-depth: 0   # to merge, git needs where the branch began
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - id: check
+        run: |
+          git fetch --quiet --no-tags --no-recurse-submodules origin "$HEAD"
+          python tools/pull_request.py check HEAD "$HEAD" --by "$BY" --role "$ROLE"
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BY: ${{ github.event.pull_request.user.login }}
+          ROLE: ${{ github.event.pull_request.author_association }}
+
+  # Says by its name whether the lists are in, since a red mark would tell an author to do something. main's ruleset asks for a check
+  # named "lists ready": until there is one, GitHub waits for it and doesn't merge. A pull request can add a job of that name too, in a
+  # workflow of its own: one that changes .github/ is reported, and its green marks prove nothing.
+  lists:
+    needs: check
+    if: ${{ !cancelled() }}   # a job that is skipped shows the expression as its name
+    name: ${{ needs.check.outputs.lists == 'ready' && 'lists ready' || 'lists come before the merge' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: echo "A maintainer adds the lists just before the merge (tools/pull_request.py). There is nothing for the author to do."
+
+  # Red on purpose, and not asked for by the ruleset: a person looks, and may merge all the same. For somebody with a role here the
+  # warnings of "check" are enough.
+  decide:
+    needs: check
+    if: ${{ always() && needs.check.outputs.decide == 'true' }}
+    name: for a maintainer to decide
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::A maintainer has to look at this before a merge: the warnings of the job \"check\" say at what. It isn't an error of the author's."
+          exit 1

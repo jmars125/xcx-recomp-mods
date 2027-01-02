@@ -58,6 +58,12 @@ class Links(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.link(text, mid)
 
+    def test_owner(self):
+        plain = TOP + f'url=https://gamebanana.com/dl/1\nsha256={SHA_A}\nsize=10\n'
+        self.assertEqual(self.link(plain + 'owner=Some-One,other_2\n'), self.link(plain))   # in no list
+        for bad in ('', '@someone', 'some one', 'a, b', 'a,A', 'a' * 40, '-a', ','.join(f'a{i}' for i in range(9))):
+            self.refused(plain + f'owner={bad}\n')
+
     def test_url_entry(self):
         e = self.link(TOP + f'url=https://gamebanana.com/dl/1\nsha256={SHA_A}\nsize=10\n')
         self.assertEqual((e['url'], e['size']), ('https://gamebanana.com/dl/1', 10))
@@ -255,6 +261,12 @@ class Packages(unittest.TestCase):
 
     def lua(self, api='1', **more):
         return {'mod.ini': INI % api, 'main.lua': LUA, 'info.ini': INFO, **more}
+
+    def test_owner(self):
+        e = self.package(self.lua(**{'info.ini': INFO + 'owner=someone\n'}))
+        self.assertEqual(set(e), set(self.package(self.lua())))   # in the lists only as a line of the file's own
+        self.assertNotIn('someone', json.dumps(e))
+        self.refused('owner= must be', self.lua(**{'info.ini': INFO + 'owner=@someone\n'}))
 
     def test_a_page_leaves_an_old_mod_in_the_old_lists(self):
         files = self.lua(**{'mod.json': {'id': 'demo', 'card': CARD}, 'README.md': '![a](pictures/1.jpg)\n',
@@ -962,6 +974,39 @@ class Patches(unittest.TestCase):
 
 
 PIN = f'homepage=https://example.com/mods/1\nurl=https://example.com/dl/1\nsha256={SHA_A}\nsize=10\n'
+
+
+class Main(unittest.TestCase):
+    """The command line, on a library of its own."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / 'links').mkdir()
+        (self.root / 'links/example.ini').write_text(TOP + f'url=https://example.com/a.zip\nsha256={SHA_A}\nsize=10\n', encoding='utf-8', newline='\n')
+        kept = {k: getattr(b, k) for k in ('MODS', 'LINKS', 'WITHDRAWN', 'INDEX', 'INDEX3', 'INDEX4')}
+        self.addCleanup(lambda: [setattr(b, k, v) for k, v in kept.items()])
+
+    def run_it(self, *args):
+        out = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['build_index.py', '--root', str(self.root), *args]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return b.main(), out.getvalue()
+
+    def test_root(self):
+        ours = b.INDEX4.read_bytes()
+        self.assertEqual(self.run_it()[0], 0)
+        got = json.loads((self.root / 'index-4.json').read_text(encoding='utf-8'))
+        self.assertEqual([m['id'] for m in got['mods']], ['example'])
+        self.assertEqual(self.run_it('--check')[0], 0)
+        self.assertEqual((b.ROOT / 'index-4.json').read_bytes(), ours)
+
+    def test_entries(self):
+        code, said = self.run_it('--entries')
+        self.assertEqual((code, said), (0, '1 mods checked\n'))
+        self.assertEqual([p.name for p in self.root.iterdir()], ['links'])   # no list written
+        (self.root / 'links/example.ini').write_text('name=Example\n', encoding='utf-8')
+        self.assertEqual(self.run_it('--entries')[0], 1)
 
 
 class GameFiles(unittest.TestCase):

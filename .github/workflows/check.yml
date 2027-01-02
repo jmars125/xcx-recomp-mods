@@ -1,27 +1,45 @@
+# The tools' tests, and main's lists. A pull request's mods are checked in pull-request.yml, with main's tools. This one is for a pull
+# request that changes the tools or the workflows, with its own: its lists have to be up to date, since its tools may write other ones. It
+# passes at once for any other, and isn't left out by a filter, so that main's ruleset can ask for it.
 name: Check mods
 
 on:
   push:
+    branches: [main]
+    tags: ["ci/**"]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  check:
+  tools:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+        with:
+          fetch-depth: 2   # a pull request is checked out merged with main, so HEAD^1 is main
+      - id: changed
+        run: |
+          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- tools .github .gitattributes; then
+            echo "This changes no tool and no workflow: pull-request.yml checks its mods."
+          else
+            echo "tools=yes" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
+      - if: steps.changed.outputs.tools
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - if: github.event_name == 'pull_request'
+      - if: steps.changed.outputs.tools && github.event_name == 'pull_request'
         run: |   # a mod's zip only changes with its version: compared with the list it is to replace
-          git fetch --depth 1 origin "$BASE"
-          git show FETCH_HEAD:index-4.json > "$RUNNER_TEMP/was.json"
+          git show HEAD^1:index-4.json > "$RUNNER_TEMP/was.json"
           python tools/build_index.py --check --was "$RUNNER_TEMP/was.json"
-        env:
-          BASE: ${{ github.base_ref }}
-      - run: python tools/build_index.py --check
-      - run: python tools/build_index_test.py -v
+      - if: steps.changed.outputs.tools
+        run: python tools/build_index.py --check
+      - if: steps.changed.outputs.tools
+        run: |
+          for test in tools/*_test.py; do python "$test" -v || failed=1; done
+          exit "${failed:-0}"

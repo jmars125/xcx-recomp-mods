@@ -2,6 +2,7 @@
 Recomp mod managers download.
 
     python tools/build_index.py           # check, then write the lists
+    python tools/build_index.py --entries # check, and leave the lists alone: all that a mod's author needs
     python tools/build_index.py --check   # check, and fail when a list is not up to date (CI)
 
 Three lists, so no manager is handed an entry it can't install:
@@ -76,7 +77,7 @@ ID, VERSION = page.ID, page.VERSION
 MANIFEST_KEYS = {'id', 'api', 'language', 'version', 'name', 'requires', 'coop'}
 DESCRIPTIONS = {f'description.{lang}' for lang in page.LANGS}
 TEXT_LIMITS = {'author': 63, 'description': 399, 'notes': 599, 'homepage': 199, 'license': 199}   # bytes the game keeps
-INFO_KEYS = {'description', 'author', 'license', 'homepage', 'source', 'build', 'url', 'sha256', 'size'} | DESCRIPTIONS
+INFO_KEYS = {'description', 'author', 'owner', 'license', 'homepage', 'source', 'build', 'url', 'sha256', 'size'} | DESCRIPTIONS
 ZIP_LIMIT = 1 << 30   # the most the game downloads for a mod
 SOURCE_LIMIT = 65536
 MANIFEST_LIMIT = 4096
@@ -107,7 +108,7 @@ WITHDRAWN_LIMIT = 4096   # bytes of a record
 WITHDRAWN_MOST = 256     # records
 DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}\Z')
 POINT_KEY = re.compile(r'point\.([1-6])(?:\.([A-Za-z-]+))?\Z')   # the lines of a linked mod's Overview, one language each
-LINK_KEYS = {'name', 'version', 'description', 'author', 'license', 'homepage', 'url', 'sha256', 'size', 'notes',
+LINK_KEYS = {'name', 'version', 'description', 'author', 'owner', 'license', 'homepage', 'url', 'sha256', 'size', 'notes',
              'download', 'page', 'file', 'archive', 'gamefiles', 'category', 'needs', 'pictures_from', 'coop',
              'saves_need'} | DESCRIPTIONS
 PART_FIELDS = {'name', 'description', 'url', 'page', 'file', 'sha256', 'size', 'includes'}
@@ -115,6 +116,8 @@ PART_KEY = re.compile(r'part\.([a-z][a-z0-9-]{0,31})\.([a-z0-9]+)\Z')   # the pa
 LINK_LIMIT = 16384
 INFO_LIMIT = 16384    # room for the translated descriptions
 PART_ID = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
+ACCOUNT = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})\Z')   # a name on GitHub
+OWNERS_MOST = 8
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 SIZE = re.compile(r'[0-9]{1,10}\Z')
 NAME_LIMIT = 95    # bytes the game (mod_library.c) and XCX Setup's library.ini keep of a name
@@ -216,6 +219,17 @@ def check_texts(m, needed):
             page.text(m[k], k, most)
     if m.get('homepage') and not HTTPS.match(m['homepage']):
         raise ValueError('homepage must be an https:// link, in plain characters (others as %-escapes)')
+
+
+def owners(m):
+    """The GitHub accounts that may change or withdraw the mod: owner= of an info.ini or links/<id>.ini, [] for none. Not in the lists: only
+    the check of a pull request asks (tools/pull_request.py), and it goes by main's file."""
+    if 'owner' not in m:
+        return []
+    out = m['owner'].split(',')
+    if any(not ACCOUNT.match(o) for o in out) or len(out) > OWNERS_MOST or len({o.lower() for o in out}) != len(out):
+        raise ValueError(f'owner= must be 1 to {OWNERS_MOST} different GitHub account names, without @ or spaces, separated by commas')
+    return out
 
 
 def file_entry(name, data):
@@ -530,6 +544,7 @@ def check_package(folder):
         if len(files.get(n, b'')) > page.TEXT_LIMIT:
             raise ValueError(f'{n} is larger than {page.TEXT_LIMIT} bytes')
     check_texts(info, ('description', 'author', 'license'))
+    owners(info)
     check_source(files, modules, info)
     card = j.get('card', {})
     gallery = page.gallery(card.get('gallery', []), 'card.gallery')
@@ -622,6 +637,14 @@ def check_file_fields(m, manual, where):
     return out
 
 
+def work_on(root):
+    """Takes the entries of another folder than this library's own, and writes the lists there. What is in it is only read
+    (tools/pull_request.py: the files of a pull request)."""
+    global MODS, LINKS, WITHDRAWN, INDEX, INDEX3, INDEX4
+    MODS, LINKS, WITHDRAWN = root / 'mods', root / 'links', root / 'withdrawn'
+    INDEX, INDEX3, INDEX4 = root / 'index.json', root / 'index-3.json', root / 'index-4.json'
+
+
 def check_link(path):
     mid = path.stem
     if not ID.match(mid):
@@ -636,6 +659,7 @@ def check_link(path):
     if m.get('archive') not in (None, 'zip', 'rar'):
         raise ValueError('archive may only be zip or rar')
     check_texts(m, ('name', 'version', 'description', 'author', 'homepage'))
+    owners(m)
     page.text(m['name'], 'name', NAME_LIMIT)
     page.text(m['version'], 'version', 31)
     if m.get('archive') == 'rar' and (manual or any(PART_KEY.match(k) for k in m)):
@@ -888,11 +912,15 @@ def lists(mods):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--check', action='store_true', help='fail when a list is out of date')
+    ap.add_argument('--entries', action='store_true', help='only check the entries: write no list, and compare none')
+    ap.add_argument('--root', type=Path, metavar='FOLDER', help='the folder with mods/, links/ and withdrawn/, when it isn\'t this library')
     ap.add_argument('--part', nargs=2, metavar=('PART', 'FILE'),
                     help='print the file=, sha256= and size= lines of a download=manual part from its '
                          'downloaded FILE, and stop')
     ap.add_argument('--was', type=Path, metavar='FILE', help='the index-4.json before a change, for the mods whose zip changed without a new version')
     args = ap.parse_args()
+    if args.root:
+        work_on(args.root.resolve())
     if args.part:
         pid, path = args.part[0], Path(args.part[1])
         if not PART_ID.match(pid):
@@ -928,6 +956,9 @@ def main():
     if newer:
         print(f'only in index-4.json, as they need a game that reads it: {", ".join(newer)}')
     out = lists(mods)
+    if args.entries:
+        print(f'{len(mods)} mods checked')
+        return 0
     if args.check:
         stale = [p.name for p, text in out.items() if not p.is_file() or p.read_text(encoding='utf-8') != text]
         if stale:
