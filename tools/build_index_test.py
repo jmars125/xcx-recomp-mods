@@ -6,23 +6,44 @@ import contextlib
 import hashlib
 import io
 import json
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import zipfile
 import zlib
 from pathlib import Path
 from unittest import mock
 
 import build_index as b
+import capabilities as c
 import mod_zip as mz
 
 SHA_A, SHA_B = 'a' * 64, 'b' * 64
 TOP = ('name=Example\nversion=1\ndescription=One line.\nauthor=Someone\n'
        'homepage=https://www.nexusmods.com/xenobladechroniclesx/mods/1\n')
 PAGE = 'https://www.nexusmods.com/xenobladechroniclesx/mods/1?tab=files&file_id='
+
+
+def known(release='5.0.0', **more):
+    """A copy of xcx-recomp's list as the tests want it, whatever the real one says: the names they use, all released, and made-up
+    ones. more: entries by name, with _ for -."""
+    names = {('capability', n): {'since': '0.1.0'} for n in (
+        'answer-chest-bonus ask-chest-bonus chest-events creator-facial-hair creator-hairstyles flag-answers game-events mod-builds mod-rules mod-screens '
+        'mod-tutorials patch-names row-keys row-like row-remove setting-flags setting-variants settings-pages wasm-draw wasm-mods').split()}
+    names |= {('feature', n): {'since': '0.1.0'} for n in ('creator-facial-hair', 'creator-hairstyles', 'feats', 'positioning')}
+    names |= {('build', 'facial-hair'): {'since': '0.1.0'}} | {('install', f'install-{i}'): {'since': '0.1.0'} for i in range(1, 5)}
+    for name, e in more.items():
+        names[e.get('kind', 'capability'), name.replace('_', '-')] = e
+    return c.Known(json.dumps({'format': 1, 'release': release, 'names': [{'name': n, 'kind': k, **e} for (k, n), e in names.items()]}))
+
+
+def setUpModule():
+    b.page.use(known())
 
 
 def part(pid, sha, extra=''):
@@ -1017,6 +1038,7 @@ class GameFiles(unittest.TestCase):
         self.assertEqual(b.unseen_zips([entry(id='new', sha='b')], was), [])
         self.assertIn('didn\'t', b.unseen_zips([entry(sha='b')], was)[0])
         self.assertEqual(b.unseen_zips([entry(sha='b')], 'no list'), [])
+        self.assertEqual(b.unseen_zips([entry(sha='b')], json.dumps({'mods': [], 'waiting': [entry()]})), [])
         with tempfile.TemporaryDirectory() as tmp:   # the check of a pull request, against the list before it
             path = Path(tmp) / 'was.json'
             path.write_text(was, encoding='utf-8')
@@ -1347,11 +1369,466 @@ class Lists(unittest.TestCase):
             _, errors = self.build(root)
         self.assertTrue(any('foo.bar' in e and 'twice' in e for e in errors), errors)
 
+    def test_the_older_lists_mods_are_listed_whatever_the_release(self):
+        """Those of this repository, before and after the first release that reads index-4.json."""
+        self.addCleanup(b.page.use, known())
+        ids = {m['id'] for m in json.loads(b.INDEX3.read_text(encoding='utf-8'))['mods']}
+        self.assertTrue(ids)
+        got = []
+        for release in ('0.2.1', '0.3.0'):
+            b.page.use(c.Known(json.dumps({**json.loads(c.COPY.read_text(encoding='utf-8')), 'release': release})))
+            self.assertEqual(b.page.KNOWN.released('install', 'install-1'), release == '0.3.0')
+            lists = b.lists(b.build()[0])
+            got.append((lists[b.INDEX], lists[b.INDEX3], [m for m in json.loads(lists[b.INDEX4])['mods'] if m['id'] in ids]))
+        self.assertEqual(got[0], got[1])
+        self.assertEqual({m['id'] for m in got[0][2]}, ids)
+
     def test_repository_lists_are_current(self):
+        b.page.use(c.load())
+        self.addCleanup(b.page.use, known())
         mods, errors = b.build()
         self.assertEqual(errors, [])
         for path, text in b.lists(mods).items():
             self.assertEqual(path.read_text(encoding='utf-8'), text, f'{path.name}: run python tools/build_index.py')
+
+
+class Waiting(unittest.TestCase):
+    """Mods that need what no full release has."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(b.page.use, known())
+        self.root = Path(tmp.name)
+        (self.root / 'mods').mkdir()
+        for name, at in (('MODS', 'mods'), ('LINKS', 'links'), ('WITHDRAWN', 'withdrawn'), ('INDEX', 'index.json'), ('INDEX3', 'index-3.json'), ('INDEX4', 'index-4.json')):
+            patch = mock.patch.object(b, name, self.root / at)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def know(self, release='5.0.0', **more):
+        b.page.use(known(release, **{'new_thing': {'since': None}, **more}))
+
+    def put(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8', newline='\n')
+
+    def old(self, mid, requires=''):
+        for name, text in (('mod.ini', (INI % 1).replace('demo', mid) + requires), ('main.lua', LUA), ('info.ini', INFO)):
+            self.put(f'mods/{mid}/{name}', text)
+
+    def mod(self, mid, version='1.0.0', **more):
+        self.put(f'mods/{mid}/mod.json', json.dumps({'version': version, 'flags': [], **more}))
+        self.put(f'mods/{mid}/info.ini', INFO)
+
+    def link(self, mid, more=''):
+        self.put(f'links/{mid}.ini', TOP + f'url=https://e.com/{mid}\nsha256={SHA_A}\nsize=10\n' + more)
+
+    def got(self):
+        """{list: ids}, those that wait as "waiting"."""
+        mods, errors = b.build()
+        self.assertEqual(errors, [])
+        out = {p.name: json.loads(t) for p, t in b.lists(mods).items()}
+        ids = {name: [m['id'] for m in data['mods']] for name, data in out.items()}
+        return {**ids, 'waiting': [m['id'] for m in out['index-4.json'].get('waiting', [])]}
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['x', *args]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = b.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_each_kind_of_need(self):
+        self.know(new_feature={'kind': 'feature', 'since': None}, new_build={'kind': 'build', 'since': None}, install_4={'kind': 'install', 'since': None})
+        self.mod('plain')
+        self.mod('asks', requires=['new-thing', 'mod-rules'])
+        self.mod('builds', requires=['mod-builds'], build='new-build')
+        self.link('linked', 'needs=new-thing\n')
+        self.mod('fourth', features=['feats'])
+        self.assertEqual(self.got(), {'index.json': [], 'index-3.json': [], 'index-4.json': ['plain'], 'waiting': ['asks', 'builds', 'fourth', 'linked']})
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0)
+        for line in ('mods/asks: not shown to players yet. It waits for a release with the capability new-thing\n', 'release with the build new-build\n',
+                     'release with the way to install install-4\n', 'links/linked.ini: not shown'):
+            self.assertIn(line, out)
+        self.assertEqual(self.run_main('--check')[:2], (0, out.replace('the lists are written', 'the lists are up to date')))
+        self.know(new_feature={'kind': 'feature', 'since': None}, new_build={'kind': 'build', 'since': None})
+        self.mod('fourth', features=['new-feature'])
+        self.assertIn('fourth', self.got()['waiting'])
+
+    def test_it_appears_by_itself_as_the_same_entry(self):
+        self.mod('asks', requires=['new-thing'])
+        entries = lambda: json.loads(b.lists(b.build()[0])[b.INDEX4])
+        self.know()
+        waits = entries()
+        self.assertEqual(waits['mods'], [])
+        self.assertFalse([k for k in waits['waiting'][0] if k.startswith('_')])
+        self.know('5.1.0', new_thing={'since': '5.2.0'})   # a release that is being made is none yet
+        self.assertEqual(entries(), waits)
+        for release in ('5.2.0', '5.10.0'):
+            self.know(release, new_thing={'since': '5.2.0'})
+            self.assertEqual(entries(), {'format': 4, 'mods': [{**m, 'from': '5.2.0'} for m in waits['waiting']]})
+
+    def test_what_a_full_release_installs_from_an_older_list_does_not_wait(self):
+        self.know(install_1={'kind': 'install', 'since': None})   # none reads index-4.json yet
+        self.old('script')
+        self.link('linked')
+        self.mod('fourth-list-only')
+        both = ['linked', 'script']
+        self.assertEqual(self.got(), {'index.json': both, 'index-3.json': both, 'index-4.json': both, 'waiting': ['fourth-list-only']})
+
+    def test_it_waits_for_anything_but_the_way_to_install(self):
+        self.know(new_feature={'kind': 'feature', 'since': None}, new_build={'kind': 'build', 'since': None}, install_1={'kind': 'install', 'since': None})
+        for more in ({'needs': ['new-thing']}, {b.USES: [('feature', 'new-feature')]}, {b.USES: [('build', 'new-build')]}, {}):
+            with self.subTest(more):
+                entry = {'id': 'asks', 'kind': 'lua', 'requires': [], 'install': 1, 'needs': [], **more}
+                entry[b.OLD] = {'id': 'asks', 'kind': 'lua'}
+                b.hold([entry])
+                out = [json.loads(t) for t in b.lists([entry]).values()]
+                self.assertEqual(([len(data['mods']) for data in out], 'waiting' in out[2]), (([0] * 3, True) if more else ([1] * 3, False)))
+
+    def test_a_mod_waits_with_the_one_it_needs(self):
+        self.know()
+        self.mod('first', requires=['new-thing'], script='main.lua')
+        self.put('mods/first/main.lua', LUA)
+        self.old('second', 'requires=first\n')
+        self.mod('third', depends=[{'id': 'second', 'version': '>=1'}])
+        self.mod('other', depends=['somewhere-else'])
+        self.put('links/parted.ini', TOP + 'download=manual\nneeds=new-thing\n' + part('one', SHA_A))
+        self.mod('of-a-part', depends=['parted.one'])
+        self.assertEqual(self.got(), {'index.json': [], 'index-3.json': [], 'index-4.json': ['other'], 'waiting': ['first', 'of-a-part', 'parted', 'second', 'third']})
+        self.assertIn('mods/third: not shown to players yet. It waits for a release with the mod second, which waits too\n', self.run_main()[1])
+
+    def test_an_update_does_not_take_a_mod_away(self):
+        self.know()
+        self.mod('asks')
+        self.mod('held', requires=['new-thing'])
+        self.assertEqual(self.run_main()[0], 0)
+        was = self.root / 'was.json'
+        was.write_bytes(b.INDEX4.read_bytes())
+        self.mod('asks', '1.1.0', requires=['new-thing'])
+        self.mod('held', '1.1.0', requires=['new-thing'])   # nobody has that one
+        self.mod('fresh', requires=['new-thing'])
+        code, _, err = self.run_main('--was', str(was))
+        self.assertEqual((code, err.count('\n')), (1, 1))
+        self.assertIn('mods/asks: waits for a release with the capability new-thing, and players would lose version 1.0.0', err)
+        code, _, err = self.run_main()   # its author, before it is merged
+        self.assertEqual(code, 0)
+        self.assertIn('warning: mods/asks: waits', err)
+        self.mod('asks', '1.1.0', depends=['held'])
+        self.assertIn('mods/asks: waits for a release with the mod held', self.run_main('--check', '--was', str(was))[2])
+
+    def test_a_new_mod_that_a_listed_one_needs(self):
+        self.know()
+        self.mod('asks', depends=['fresh'])   # from elsewhere, so far
+        self.assertEqual(self.run_main()[0], 0)
+        was = self.root / 'was.json'
+        was.write_bytes(b.INDEX4.read_bytes())
+        self.mod('fresh', requires=['new-thing'])
+        code, _, err = self.run_main('--was', str(was))
+        self.assertEqual((code, err.count('\n')), (1, 1))
+        self.assertTrue(err.startswith('fresh: waits for a release, and asks, which is listed, needs it'), err)
+
+    def test_a_new_part_or_one_further_on_that_a_listed_mod_needs(self):
+        self.know()
+        self.mod('asks', depends=['next'])
+        self.mod('next', depends=['fresh.one'])
+        self.assertEqual(self.run_main()[0], 0)
+        was = self.root / 'was.json'
+        was.write_bytes(b.INDEX4.read_bytes())
+        self.put('links/fresh.ini', TOP + 'download=manual\nneeds=new-thing\n' + part('one', SHA_A))
+        code, _, err = self.run_main('--was', str(was))
+        self.assertEqual((code, [line.split(', which is listed')[0] for line in err.splitlines()]),
+                         (1, [f'fresh: waits for a release, and {mid}' for mid in ('asks', 'next')]))
+        self.mod('next', '1.1.0', depends=['fresh.one'])   # its own update: it can be kept back
+        self.assertIn('mods/next: waits for a release with the mod fresh.one, which waits too, and players would lose version 1.0.0', self.run_main('--was', str(was))[2])
+
+    def test_a_collection_that_names_one_that_waits(self):
+        self.know()
+        shelf = lambda *mods: json.dumps({'format': 1, 'id': 'set', 'name': 'Set', 'mods': list(mods)})
+        self.mod('held', requires=['new-thing'])
+        self.put('links/parted.ini', TOP + 'download=manual\nneeds=new-thing\n' + part('one', SHA_A))
+        self.mod('shelf')
+        self.put('mods/shelf/collections/set.json', shelf('held', {'id': 'parted.one'}, 'elsewhere', 'shelf'))
+        self.mod('later', requires=['new-thing'])   # waits itself: nobody sees its collection
+        self.put('mods/later/collections/set.json', shelf('held'))
+        code, _, err = self.run_main()
+        self.assertEqual((code, [line.split(', which')[0] for line in err.splitlines()]),
+                         (0, [f'warning: mods/shelf: collections/set.json names {mid}' for mid in ('held', 'parted.one')]))
+        self.assertEqual(self.got()['index-4.json'], ['shelf'])
+        self.know(new_thing={'since': '5.0.0'})
+        self.assertEqual(self.run_main()[2], '')
+
+    def test_a_chain_in_any_order(self):
+        self.know()
+        for mid, more in (('a', {'depends': ['b']}), ('b', {'depends': ['c']}), ('c', {'depends': ['a'], 'requires': ['new-thing']}), ('d', {'depends': ['d']})):
+            self.mod(mid, **more)
+        self.assertEqual((self.got()['index-4.json'], self.got()['waiting']), (['d'], ['a', 'b', 'c']))
+        self.assertIn('as they need a game that reads it: d\n', self.run_main()[1])
+
+    def test_a_capability_that_came_after_its_feature(self):
+        self.mod('asks', features=['feats'])
+        for since in (None, '2.0.0'):
+            self.know(feats={'since': since})   # the capability; the feature is there since 1.0.0
+            b.page.KNOWN.names['feature', 'feats'] = {'since': '1.0.0'}
+            self.assertEqual(self.got()['index-4.json'], ['asks'])
+        for both in (None, '1.0.0'):
+            b.page.KNOWN.names['feature', 'feats'] = b.page.KNOWN.names['capability', 'feats'] = {'since': both}
+            self.assertIn('the feature feats needs "requires"', b.build()[1][0])
+
+    def test_a_build_with_a_capability_of_its_name(self):
+        self.know(facial_hair={'since': '2.0.0'})   # came later: nothing to ask for
+        self.assertFalse(b.page.KNOWN.comes_with('build', 'facial-hair'))
+        for since in (None, '0.1.0'):
+            self.know(facial_hair={'since': since})
+            b.page.KNOWN.names['build', 'facial-hair'] = {'since': since}
+            with self.assertRaisesRegex(ValueError, 'the build facial-hair needs "requires"'):
+                b.page.check_named({'build': 'facial-hair'}, ['mod-builds'])
+            b.page.check_named({'build': 'facial-hair'}, ['mod-builds', 'facial-hair'])
+
+    def test_the_release_an_entry_needs(self):
+        self.know(at_four={'since': '4.0.0'}, at_ten={'since': '4.10.0'}, at_nine={'since': '4.9.0'}, first={'since': '0.3.0'}, feat={'since': '4.11.0', 'kind': 'feature'})
+        self.mod('plain')
+        self.mod('first', requires=['first'])
+        self.mod('four', requires=['first', 'at-four'])
+        self.mod('ten', requires=['at-nine', 'at-ten', 'at-four'])
+        self.mod('feat', features=['feat'], requires=['at-four'])
+        self.mod('far', depends=['next'])
+        self.mod('next', depends=['ten', 'parted.one', 'elsewhere'])
+        self.mod('circle', depends=['round'])
+        self.mod('round', depends=['circle'], requires=['at-four'])
+        self.put('links/parted.ini', TOP + 'download=manual\nneeds=at-nine\n' + part('one', SHA_A))
+        self.mod('held', requires=['new-thing', 'at-four'])
+        self.old('lua')
+        def given(name='index-4.json', key='mods'):
+            return {m['id']: m['from'] for m in json.loads({p.name: t for p, t in b.lists(b.build()[0]).items()}[name])[key] if 'from' in m}
+        self.assertEqual(b.build()[1], [])
+        self.assertEqual(given(), {'circle': '4.0.0', 'far': '4.10.0', 'feat': '4.11.0', 'four': '4.0.0', 'next': '4.10.0', 'parted': '4.9.0', 'round': '4.0.0', 'ten': '4.10.0'})
+        self.assertEqual((given(key='waiting'), given('index-3.json')), ({}, {}))
+        self.know(install_4={'since': '4.0.0', 'kind': 'install'}, install_1={'since': '4.0.0', 'kind': 'install'}, **{n: {'since': '0.3.0'} for n in ('at_four', 'at_ten', 'at_nine', 'first')}, feat={'since': '0.3.0', 'kind': 'feature'})
+        self.assertEqual(given()['plain'], '4.0.0')   # the way to install counts
+        self.assertNotIn('lua', given())              # but not for one of the older lists
+
+    OLD_THING = {'since': '1.0.0', 'deprecated': {'in': '5.0.0', 'gone': '6.0.0', 'use': ['mod-rules'], 'guide': 'docs/moving.md'}}
+
+    def test_deprecated_names(self):
+        self.know('4.0.0', old_thing=self.OLD_THING)
+        self.mod('asks', requires=['old-thing'])
+        said = ('mods/asks: the capability old-thing is deprecated from XCX Recomp 5.0.0 on and stops working in 6.0.0 at the earliest; '
+                'use mod-rules instead (docs/moving.md in xcx-recomp)')
+        code, _, err = self.run_main()   # the release with the notice isn't out, so what replaces it may not be either
+        self.assertEqual((code, err), (0, f'warning: {said}\n'))
+        self.know('5.0.0', old_thing=self.OLD_THING)
+        self.assertEqual(self.run_main()[::2], (0, f'warning: {said}\n'))   # listed already
+        self.mod('fresh', requires=['old-thing'])
+        said = said.replace('asks', 'fresh')
+        for _ in range(2):   # it isn't written, so it stays a new one
+            code, _, err = self.run_main()
+            self.assertEqual((code, err.count('\n')), (1, 2))
+            self.assertIn(f"\n{said}. A new mod can't use it\n", '\n' + err)
+        was = self.root / 'was.json'   # the check of a pull request: by the list before it, not by its own
+        was.write_bytes(b.INDEX4.read_bytes())
+        b.INDEX4.write_text(json.dumps({'format': 4, 'mods': [{'id': 'asks'}, {'id': 'fresh'}]}))
+        self.assertIn(f"{said}. A new mod can't use it", self.run_main('--was', str(was))[2])
+        was.write_text(json.dumps({'format': 4, 'mods': [{'id': 'asks'}], 'waiting': [{'id': 'fresh'}]}))
+        self.assertEqual(self.run_main('--was', str(was))[0], 0)   # merged before the notice
+        b.INDEX4.write_text('<<<<<<< a conflict')   # no telling which are new
+        self.assertEqual(self.run_main()[0], 0)
+
+    def test_removed_names(self):
+        self.know('5.0.0', old_thing=self.OLD_THING)
+        self.mod('asks', requires=['mod-rules'])
+        self.assertEqual(self.run_main()[0], 0)
+        self.mod('asks', requires=['old-thing'])
+        self.know('6.0.0', old_thing={**self.OLD_THING, 'removed': '6.0.0'})
+        code, _, err = self.run_main()
+        self.assertEqual((code, self.got()['index-4.json']), (0, ['asks']))   # it works in the releases before
+        self.assertIn('warning: mods/asks: the capability old-thing is gone since XCX Recomp 6.0.0; use mod-rules', err)
+        self.mod('fresh', requires=['old-thing'])
+        self.assertEqual(self.run_main()[0], 1)
+        self.know('5.9.0', old_thing={'since': '1.0.0', 'removed': '6.0.0', 'urgent': 'It damages saves.'})
+        self.assertIn('warning: mods/fresh: the capability old-thing stops working in 6.0.0 (It damages saves.)\n', self.run_main()[2])
+        self.know('6.0.0', old_thing={'since': '1.0.0', 'removed': '6.0.0', 'urgent': 'It damages saves.'})   # without a notice before
+        self.mod('late', requires=['old-thing'])
+        self.assertIn("is gone since XCX Recomp 6.0.0 (It damages saves.). A new mod can't use it", self.run_main()[2])
+
+    def test_what_is_only_on_master_is_in_no_release(self):
+        pending = {**self.OLD_THING, 'deprecated': {**self.OLD_THING['deprecated'], 'in': None}}
+        ends = {'without "removed"': ({}, '6.0.0 at the earliest'), 'null': ({'removed': None}, 'a coming release')}
+        for name, (more, end) in ends.items():
+            with self.subTest(name):
+                self.know('9.0.0', old_thing={**pending, **more})
+                self.mod('fresh', requires=['old-thing'])   # a new one may still use it
+                b.INDEX4.write_text('{"format": 4, "mods": []}')
+                code, _, err = self.run_main()
+                self.assertEqual((code, self.got()['index-4.json']), (0, ['fresh']))
+                self.assertIn(f'old-thing is deprecated from a coming release on and stops working in {end}; use', err)
+        b.INDEX4.write_text('{"format": 4, "mods": []}')
+        self.know(old_thing={**self.OLD_THING, 'removed': None})   # deprecated in a release, removed in none
+        self.assertEqual(self.run_main()[0], 1)
+        self.know(old_thing={'since': '1.0.0', 'removed': None, 'urgent': 'It damages saves.'})
+        self.assertIn('old-thing stops working in a coming release (It damages saves.)\n', self.run_main()[2])
+        self.know(old_thing={'since': '1.0.0'})
+        self.assertEqual(self.run_main()[2], '')
+
+
+class Copy(unittest.TestCase):
+    """tools/capabilities.py: the copy of xcx-recomp's list."""
+    def list(self, **since):
+        return json.dumps({'format': 1, 'names': [{'name': n, 'kind': 'capability', 'what': 'One line.', **(s if isinstance(s, dict) else {'since': s})} for n, s in since.items()]})
+
+    def since(self, *args):
+        text, warnings = c.merged(*args)
+        return {n: e['since'] for (_, n), e in c.Known(text).names.items()}, warnings
+
+    def test_since_is_what_the_release_says(self):
+        master = self.list(a='1.0.0', b='1.1.0', n=None)
+        self.assertEqual(self.since(master, '1.0.0', None, None), ({'a': '1.0.0', 'b': '1.1.0', 'n': None}, []))   # a release without a list
+        self.assertEqual(self.since(master, '1.0.0', self.list(a='1.0.0'), None), ({'a': '1.0.0', 'b': None, 'n': None}, []))
+        got, warnings = self.since(master, '1.1.0', self.list(a='1.0.0', b=None, n='1.2.0'), None)
+        self.assertEqual((got, len(warnings)), ({'a': '1.0.0', 'b': None, 'n': '1.2.0'}, 2))
+
+    def test_deprecated_and_removed_are_what_master_says(self):
+        gone = {'since': '1.0.0', 'deprecated': {'in': '1.1.0', 'gone': '1.2.0', 'use': ['b']}, 'removed': '1.2.0'}
+        text, _ = c.merged(self.list(a=gone), '1.0.0', self.list(a='1.0.0'), None)
+        self.assertEqual(json.loads(text)['names'][0], {'name': 'a', 'kind': 'capability', 'what': 'One line.', **gone})
+        self.assertEqual(c.merged(self.list(a=gone), '1.0.0', self.list(a='1.0.0'), text)[0], text)
+
+    def test_what_a_release_filled_in_before_master_has_it(self):
+        entry = lambda at: {'since': '1.0.0', 'deprecated': {'in': at, 'gone': '1.1.0'}, 'removed': at}
+        for master, own, got in ((None, '1.1.0', '1.1.0'), (None, None, None), ('1.1.0', None, '1.1.0')):
+            self.assertEqual(json.loads(c.merged(self.list(a=entry(master)), '1.1.0', self.list(a=entry(own)), None)[0])['names'][0],
+                             {'name': 'a', 'kind': 'capability', 'what': 'One line.', **entry(got)})
+        text = c.merged(self.list(a={'since': '1.0.0', 'removed': None}), '1.1.0', self.list(a='1.0.0'), None)[0]
+        self.assertIn('"removed": null', text)
+
+    def test_keys_it_does_not_know(self):
+        new = json.loads(self.list(a={'since': '1.0.0', 'more': [1]}))
+        text = c.merged(json.dumps({**new, 'about': 'A page.'}), '1.0.0', None, None)[0]
+        self.assertEqual(c.Known(text).names['capability', 'a']['more'], [1])
+
+    def test_a_name_stays_for_good(self):
+        with self.assertRaisesRegex(ValueError, 'lacks b, which 1.0.0 has'):
+            c.merged(self.list(a=None), '1.0.0', self.list(a='1.0.0', b='1.0.0'), None)
+        was = c.merged(self.list(a=None, b=None), '1.0.0', None, None)[0]
+        with self.assertRaisesRegex(ValueError, 'lacks b, which the copy has'):
+            c.merged(self.list(a=None), '1.0.0', None, was)
+
+    def test_what_is_no_list(self):
+        for bad in ('no', '[]', '{}', '{"format": 2, "names": []}', self.list(a='1.0'), self.list(a='1.0.0-rc1'), self.list(A=None), self.list(**{'.a': None}), self.list(**{'a b': None}), self.list(a={}), self.list(a={'since': None, 'kind': 'x'}),
+                    self.list(a={'since': None, 'removed': 5}), self.list(a={'since': None, 'deprecated': {'gone': '1.0.0'}}), self.list(a={'since': None, 'deprecated': {'in': None, 'gone': None}}), self.list(a={'since': None, 'deprecated': {'in': '1.0.0'}}), self.list(a={'since': None, 'deprecated': {'in': '1.0.0', 'gone': '1.1.0', 'use': 'b'}}),
+                    '{"format": 1, "names": [{"name": "a", "kind": [], "since": null}]}', '{"format": 1, "names": [%s]}' % ', '.join(['{"name": "a", "kind": "feature", "since": null}'] * 2)):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                c.checked(bad, 'x')
+        with self.assertRaisesRegex(ValueError, 'newest full release'):
+            c.Known(self.list(a=None))
+
+    def test_the_newest_full_release(self):
+        r = lambda tag, **more: {'tag_name': tag, 'draft': False, 'prerelease': False, **more}
+        self.assertEqual(c.newest([r('v1.9.1'), r('v1.10.0'), r('v2.0.0', prerelease=True), r('v2.0.0', draft=True), r('test-3.0.0-rc1'), r('v3.0.0-rc1')]), '1.10.0')
+        with self.assertRaises(ValueError):
+            c.newest([r('v2.0.0', prerelease=True)])
+
+    def test_the_download(self):
+        master, own = self.list(a='1.0.0'), self.list(a=None)
+        def fetch(url, lacks=()):
+            if url.startswith('https://api.github.com/'):
+                return json.dumps([{'tag_name': 'v1.0.0', 'draft': False, 'prerelease': False}])
+            ref = url.split('/xcx-recomp/')[1].split('/')[0]
+            if ref in lacks:
+                raise urllib.error.HTTPError(url, lacks[ref], 'no', None, None)
+            return {'master': master, 'v1.0.0': own}[ref]
+        with mock.patch.object(c, 'fetch', fetch):
+            self.assertEqual(c.download(), (master, '1.0.0', own))
+        with mock.patch.object(c, 'fetch', lambda url: fetch(url, {'v1.0.0': 404})):
+            self.assertEqual(c.download(), (master, '1.0.0', None))
+        for lacks in ({'v1.0.0': 500}, {'master': 404}):
+            with mock.patch.object(c, 'fetch', lambda url: fetch(url, lacks)), self.assertRaises(urllib.error.HTTPError):
+                c.download()
+
+    def test_the_command(self):
+        """In a copy of this repository: a release comes out and its mod appears; what can't be written changes nothing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(c.ROOT / 'tools', root / 'tools', ignore=shutil.ignore_patterns('__pycache__'))
+            (root / 'mods' / 'asks').mkdir(parents=True)
+            (root / 'mods' / 'asks' / 'mod.json').write_text(json.dumps({'version': '1.0.0', 'flags': [], 'requires': ['new-thing']}), newline='\n')
+            (root / 'mods' / 'asks' / 'info.ini').write_text(INFO, newline='\n')
+            (root / 'index-4.json').write_text('{"format": 4, "mods": []}')
+            (root / 'tools' / 'capabilities.json').unlink()
+            (root / 'master.json').write_text(json.dumps({'format': 1, 'names': [{'name': 'install-1', 'kind': 'install', 'since': '1.0.0'}, {'name': 'new-thing', 'kind': 'capability', 'since': '1.1.0'}]}))
+            def run(release, source='master.json', *more):
+                p = subprocess.run([sys.executable, str(root / 'tools' / 'capabilities.py'), '--list', str(root / source), '--release', release, *more], capture_output=True, text=True)
+                return p.returncode, p.stdout + p.stderr
+            ids = lambda: [[m['id'] for m in json.loads((root / 'index-4.json').read_text(encoding='utf-8')).get(k, [])] for k in ('mods', 'waiting')]
+            # the copy is read by both tools as they start: the first one is made by hand
+            (root / 'tools' / 'capabilities.json').write_text(c.merged((root / 'master.json').read_text(), '1.0.0', None, None)[0], newline='\n')
+            code, out = run('1.0.0')
+            self.assertEqual((code, ids()), (0, [[], ['asks']]), out)
+            self.assertIn('the copy is as it was', out)
+            code, out = run('1.1.0')
+            self.assertEqual((code, ids()), (0, [['asks'], []]), out)
+            self.assertIn('players see from now on: asks', out)
+            before = [(root / n).read_bytes() for n in ('tools/capabilities.json', 'index-4.json', 'index.json')]
+            code, out = run('1.0.0')   # the release is taken back: the mod would go
+            self.assertEqual(code, 1)
+            self.assertIn('players would lose version 1.0.0', out)
+            self.assertEqual(run('1.1.0', 'none.json')[0], 1)
+            (root / 'own.json').write_text((root / 'master.json').read_text().replace('"1.1.0"', 'null'))
+            code, out = run('1.1.0', 'master.json', '--release-list', str(root / 'own.json'))   # the release didn't fill it in
+            self.assertEqual((code, 'warning: new-thing is in the list of 1.1.0 without' in out), (1, True), out)
+            (root / 'odd.json').write_text('{"format": 1, "names": [{"name": "new-thing", "kind": "capability", "since": null, "what": "\\ud800"}, {"name": "install-1", "kind": "install", "since": null}]}')
+            self.assertEqual(run('1.1.0', 'odd.json')[0], 1)   # a text that can't be written
+            builder = (root / 'tools' / 'build_index.py').read_bytes()   # one that stops after a list
+            (root / 'tools' / 'build_index.py').write_text('open("index.json", "w").close(); raise SystemExit(1)'.replace('"index.json"', repr(str(root / 'index.json'))), encoding='utf-8')
+            self.assertEqual(run('1.1.0')[0], 1)
+            (root / 'tools' / 'build_index.py').write_bytes(builder)
+            self.assertEqual([(root / n).read_bytes() for n in ('tools/capabilities.json', 'index-4.json', 'index.json')], before)
+            for name in ('tools/capabilities.json', 'index-4.json'):
+                whole = (root / name).read_bytes()
+                (root / name).write_text('<<<<<<< a conflict')
+                code, out = run('1.1.0')
+                self.assertEqual((code, 'Take both from main' in out, 'Traceback' in out), (1, True, False), out)
+                (root / name).write_bytes(whole)
+
+    def test_files_that_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / n for n in ('copy.json', 'a.json', 'b.json', 'index-4.json')]
+            texts = [c.merged(json.dumps({'format': 1, 'names': []}), '1.0.0', None, None)[0]] + ['{"format": 4, "mods": []}'] * 3
+            (Path(tmp) / 'master.json').write_text('{"format": 1, "names": [{"name": "new-thing", "kind": "capability", "since": null}]}')
+            write = Path.write_bytes
+            def run(stuck, builder):
+                for p, text in zip(paths, texts):
+                    p.write_text(text, newline='\n')
+                def write_bytes(path, data):
+                    if path.name in stuck:
+                        raise PermissionError(13, 'Permission denied', path.name)
+                    return write(path, data)
+                out = io.StringIO()
+                with mock.patch.multiple(c, COPY=paths[0], INDEX4=paths[3], WRITTEN=paths), mock.patch.object(c.subprocess, 'run', builder), \
+                        mock.patch.object(Path, 'write_bytes', write_bytes), contextlib.redirect_stderr(out), \
+                        mock.patch.object(sys, 'argv', ['x', '--list', str(Path(tmp) / 'master.json'), '--release', '1.0.0']):
+                    code = c.main()
+                return code, out.getvalue().splitlines()[-1], [p.read_text() == text for p, text in zip(paths, texts)]
+            def half(*_, **__):   # stops after two lists
+                for p in paths[1:3]:
+                    p.write_text('')
+                return mock.Mock(returncode=1)
+            nothing = 'the lists could not be written, so nothing was changed'
+            self.assertEqual(run(['copy.json'], half), (1, nothing, [True] * 4))
+            self.assertEqual(run(['index-4.json'], half), (1, nothing, [True] * 4))   # as it was: not written back
+            code, said, same = run(['a.json'], half)
+            self.assertEqual((code, same), (1, [True, False, True, True]))
+            self.assertIn('a.json could not be put back', said)
+
+    def test_the_repository_s_copy(self):
+        """Names the library took before it had a copy: a mod may use them."""
+        known = c.load()
+        self.assertLessEqual({'answer-chest-bonus', 'ask-chest-bonus', 'chest-events', 'creator-facial-hair', 'creator-hairstyles', 'flag-answers', 'game-events', 'mod-builds', 'mod-rules', 'mod-screens',
+                              'mod-tutorials', 'patch-names', 'row-keys', 'row-like', 'row-remove', 'setting-flags', 'setting-variants', 'settings-pages', 'wasm-draw', 'wasm-mods'}, set(known.of('capability')))
+        self.assertLessEqual({'battle-spoils', 'creator-facial-hair', 'creator-hairstyles', 'enemy-index-stages', 'feats', 'positioning', 'stack-size', 'target-lines'}, set(known.of('feature')))
+        self.assertIn('facial-hair', known.of('build'))
+        self.assertLessEqual({f'install-{w}' for w in (b.INSTALL, b.INSTALL_WASM, b.INSTALL_ZIP, b.INSTALL_PATCH)}, set(known.of('install')))
 
 
 if __name__ == '__main__':

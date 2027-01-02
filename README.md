@@ -76,6 +76,31 @@ with a mod that adds missions or items can lose them when the mod is removed.
 Raise the version for every change, so players see the update. Scripts run sandboxed: no file, network or OS access.
 Native code (DLL or SO) is not accepted here.
 
+### When players see it
+
+A merged mod is in the lists at once, and players get it without a new release of XCX Recomp. The exception is a mod that needs something
+of the game that no full release has yet. It is merged too, but **waits**: players aren't shown a mod they can't use.
+
+- **You name what the mod needs, never a release**: in `"requires"`, `"features"` and `"build"` of its `mod.json`, or `needs=` of a linked mod.
+  `tools/capabilities.json` has every name this library takes, with the first full release that has it as its `"since"`.
+  None has it yet when that is `null`, or newer than the `"release"` at the top of the file.
+- A new feature or build of the game also has a **capability of the same name**. Name that in `"requires"` too; the check asks for it. An older game
+  then knows that it can't run the mod.
+- The **way to install** the mod counts too (`install-1` to `install-4` in that file). It follows from the mod's files, so you don't name it.
+- **It appears by itself.** Once a release has all of it, the mod is listed as you left it. There is nothing for you to do.
+- The check says which mods wait, and for what. Previews and release candidates don't count as a release.
+- A mod that needs a waiting mod waits with it. A collection that names one is listed all the same: the game turns on its other mods, and shows
+  the id of the waiting one as not installed. The check warns about it.
+- **An update of a listed mod can't wait**: the lists have one version of each mod, so players would lose the one they can install. The check
+  refuses it. Keep the pull request open until a release has what the update needs, and
+  [this library knows that release](#after-a-release-of-xcx-recomp). Then it needs the newest `main`, and lists made with it.
+- **Name everything you use.** The check finds part of it, and can't see all that a script does. Without the name, players get a mod that
+  doesn't work in their game. So try it in the newest full release too.
+
+Now and then a name is **deprecated**: it still works, and a later release won't have it. The check then warns about each mod that uses it, and says
+what to use instead. Once this library
+[knows the release](#after-a-release-of-xcx-recomp) that deprecates it, a new mod can't use it any more.
+
 ### A WebAssembly module
 
 A script, a box drawn on the field, or a page in the game's menu can be a `.wasm` file made from C or another language. The game makes a library of
@@ -302,7 +327,7 @@ More optional lines:
 | `description.de=` and the like | the description in another language, 160 bytes |
 | `point.1=` to `point.6=` | the Overview of the mod's page in the catalog: one fact a line, 160 bytes each. Write it in your own words; the author's text needs their OK |
 | `point.1.zh-Hans=` and the like | the same line in another language: all of them, or none |
-| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: answer-chest-bonus, ask-chest-bonus, chest-events, creator-facial-hair, creator-hairstyles, flag-answers, game-events, mod-builds, mod-rules, mod-tutorials, patch-names, row-keys, row-like, row-remove, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json`. Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
+| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`, separated by commas: the names of the kind `capability` in `tools/capabilities.json`. The mod is then only in `index-4.json`, and [may wait for a release](#when-players-see-it). Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
 | `saves_need=none` | saves keep working without the mod: its card says **Save safe**. Only when that is known, not guessed |
 | `coop=never` | the mod isn't for co-op: its page in the catalog says so, and the game keeps it out of co-op rooms |
 | `gamefiles=no` | the zip has no `romfs/`: a `mod.json` and the files of its page, nothing else. Such a mod can't bring a script |
@@ -407,6 +432,18 @@ Then run `python tools/build_index.py`. A record has at most 4 KB, and the libra
 record, with one reason and date for all its versions. The check can't know what was listed before, so in review,
 compare the record's id, part and versions with the list's history: a typo matches no installed mod. Where a part's own
 record and its entry's both match, the part's counts.
+
+## After a release of XCX Recomp
+
+`python tools/capabilities.py` updates `tools/capabilities.json` from xcx-recomp's own list and its newest full release, then writes the lists. It
+names the mods that players see from then on. Open a pull request with what it changed. Once that is merged, every open pull request that adds or
+changes a mod needs the newest `main`, and lists made with it: git may merge older lists without a conflict, but they are from before the release.
+The pull request with the release needs the same when a mod is merged before it. The same command brings in a name that is new on
+xcx-recomp's `master`, or one that was deprecated. Don't edit the file by hand. In review, a pull request that adds a mod leaves it alone.
+
+`index-4.json` has the mods that wait as `"waiting"`, in the form of `"mods"`; the older lists don't have them. An entry of `"mods"` that needs
+something newer than 0.3.0, the first release that reads this list, has `"from"`: the first release with all it needs, also for the mods it depends
+on. An older game can then say which release to get.
 
 ## License
 
